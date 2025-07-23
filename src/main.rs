@@ -3,7 +3,6 @@ use std::fs::File;
 use std::io::prelude::*;
 
 fn main() -> Result<()> {
-    // Parse arguments
     let args = std::env::args().collect::<Vec<_>>();
     match args.len() {
         0 | 1 => bail!("Missing <database path> and <command>"),
@@ -27,7 +26,7 @@ fn main() -> Result<()> {
             eprintln!("Logs from your program will appear here!");
 
             // Uncomment this block to pass the first stage
-            // println!("database page size: {}", page_size);
+            println!("database page size: {}", page_size);
         }
         _ => bail!("Missing or invalid command passed: {}", command),
     }
