@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use sqlparser::ast::{DataType, Expr, Query, SelectItem, TableWithJoins};
 
 use crate::{structs::data_cell::DataCell, utils::get_dynamic_value::get_dynamic_value};
@@ -45,13 +47,70 @@ impl SelectQuery {
         }
     }
 
-    pub fn aggragate(&self) {}
+    pub fn aggragate(&self, data_cells: &mut Vec<DataCell>) {
+        // Only aggregate if there are function expressions
+        if self.functions.is_empty() {
+            return;
+        }
+
+        let mut new_cells: Vec<DataCell> = Vec::new();
+
+        for func_item in &self.functions {
+            if let SelectItem::UnnamedExpr(Expr::Function(func)) = func_item {
+                if func.name.to_string().to_lowercase() == "count" {
+                    let count = data_cells.len() as u64;
+
+                    let mut cols = HashMap::new();
+                    cols.insert("count".to_string(), 0);
+                    let mut body = Vec::new();
+                    body.push((
+                        DataType::Integer(None),
+                        Box::new(count) as Box<dyn std::any::Any>,
+                    ));
+                    let cell = DataCell {
+                        row_id: 0,
+                        record_size: 0,
+                        record_header_size: 0,
+                        cols,
+                        body,
+                    };
+                    new_cells.push(cell);
+                }
+            } else if let SelectItem::ExprWithAlias {
+                expr: Expr::Function(func),
+                alias,
+            } = func_item
+            {
+                if func.name.to_string().to_lowercase() == "count" {
+                    let count = data_cells.len() as u64;
+                    use std::collections::HashMap;
+                    let mut cols = HashMap::new();
+                    cols.insert(alias.value.clone(), 0);
+                    let mut body = Vec::new();
+                    body.push((
+                        DataType::Integer(None),
+                        Box::new(count) as Box<dyn std::any::Any>,
+                    ));
+                    let cell = DataCell {
+                        row_id: 0,
+                        record_size: 0,
+                        record_header_size: 0,
+                        cols,
+                        body,
+                    };
+                    new_cells.push(cell);
+                }
+            }
+        }
+
+        if !new_cells.is_empty() {
+            *data_cells = new_cells;
+        }
+    }
 
     pub fn print(&self, data_cells: &mut Vec<DataCell>) {
         for cell in data_cells {
             let mut row_values = Vec::new();
-            println!("{:#?}", cell.cols);
-
             for data in &cell.body {
                 match &data.0 {
                     DataType::Text => {
