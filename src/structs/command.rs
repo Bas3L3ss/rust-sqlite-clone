@@ -161,6 +161,7 @@ impl Command {
                     data_cells.push(cell);
                 }
 
+                query_struct.populate(&mut data_cells)?;
                 query_struct.aggragate(&mut data_cells)?;
                 query_struct.print(&mut data_cells);
             } else {
