@@ -1,4 +1,4 @@
-use crate::query_structs::select_query::SelectQuery;
+use crate::query_structs::select_query::{self, SelectQuery};
 use crate::structs::database_header::DatabaseHeader;
 use crate::structs::table::Table;
 use crate::structs::table_cell::DataCell;
@@ -161,27 +161,8 @@ impl Command {
                     data_cells.push(cell);
                 }
 
-                for cell in data_cells {
-                    let mut row_values = Vec::new();
-                    for data in &cell.body {
-                        match &data.0 {
-                            DataType::Text => {
-                                let value: String = get_dynamic_value(&data.1);
-                                row_values.push(value);
-                            }
-                            DataType::Integer(_) => {
-                                let value: u64 = get_dynamic_value(&data.1);
-                                row_values.push(value.to_string());
-                            }
-                            other => {
-                                row_values.push(format!("Unsupported({:?})", other));
-                            }
-                        }
-                    }
-                    if cell.body.len() > 0 {
-                        println!("{}", row_values.join("|"));
-                    }
-                }
+                // query_struct.aggragate(&mut data_cells)?;
+                query_struct.print(&mut data_cells);
             } else {
                 println!("Not a covered query.");
             }

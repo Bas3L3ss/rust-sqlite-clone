@@ -1,4 +1,6 @@
-use sqlparser::ast::{Expr, Query, SelectItem, TableWithJoins};
+use sqlparser::ast::{DataType, Expr, Query, SelectItem, TableWithJoins};
+
+use crate::{structs::table_cell::DataCell, utils::get_dynamic_value::get_dynamic_value};
 
 #[derive(Debug, Clone)]
 pub struct SelectQuery {
@@ -44,5 +46,28 @@ impl SelectQuery {
     }
 
     pub fn aggragate(&self) {}
-    pub fn print(&self) {}
+    pub fn print(&self, data_cells: &mut Vec<DataCell>) {
+        for cell in data_cells {
+            let mut row_values = Vec::new();
+
+            for data in &cell.body {
+                match &data.0 {
+                    DataType::Text => {
+                        let value: String = get_dynamic_value(&data.1);
+                        row_values.push(value);
+                    }
+                    DataType::Integer(_) => {
+                        let value: u64 = get_dynamic_value(&data.1);
+                        row_values.push(value.to_string());
+                    }
+                    other => {
+                        row_values.push(format!("Unsupported({:?})", other));
+                    }
+                }
+            }
+            if cell.body.len() > 0 {
+                println!("{}", row_values.join("|"));
+            }
+        }
+    }
 }
