@@ -1,7 +1,7 @@
-use crate::query_structs::select_query::{self, SelectQuery};
+use crate::query_structs::select_query::SelectQuery;
+use crate::structs::data_cell::DataCell;
 use crate::structs::database_header::DatabaseHeader;
 use crate::structs::table::Table;
-use crate::structs::table_cell::DataCell;
 use crate::utils::get_dynamic_value::get_dynamic_value;
 use crate::utils::parse_create_sql_to_columns::parse_create_sql_to_columns;
 use sqlparser::ast::{DataType, Statement};

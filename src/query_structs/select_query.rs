@@ -1,6 +1,6 @@
 use sqlparser::ast::{DataType, Expr, Query, SelectItem, TableWithJoins};
 
-use crate::{structs::table_cell::DataCell, utils::get_dynamic_value::get_dynamic_value};
+use crate::{structs::data_cell::DataCell, utils::get_dynamic_value::get_dynamic_value};
 
 #[derive(Debug, Clone)]
 pub struct SelectQuery {
@@ -46,9 +46,11 @@ impl SelectQuery {
     }
 
     pub fn aggragate(&self) {}
+
     pub fn print(&self, data_cells: &mut Vec<DataCell>) {
         for cell in data_cells {
             let mut row_values = Vec::new();
+            println!("{:#?}", cell.cols);
 
             for data in &cell.body {
                 match &data.0 {
