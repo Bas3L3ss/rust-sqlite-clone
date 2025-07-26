@@ -1,14 +1,17 @@
-use std::collections::HashMap;
+use std::{any::Any, collections::HashMap};
 
-use sqlparser::ast::{DataType, Expr, Query, SelectItem, TableWithJoins};
+use anyhow::{bail, Ok, Result};
+use sqlparser::ast::{
+    DataType, Expr, Function, FunctionArguments, Query, SelectItem, TableWithJoins,
+};
 
 use crate::{structs::data_cell::DataCell, utils::get_dynamic_value::get_dynamic_value};
 
 #[derive(Debug, Clone)]
 pub struct SelectQuery {
     pub tbl_name: String,
-    pub columns: Vec<SelectItem>,   // Only non-function columns
-    pub functions: Vec<SelectItem>, // Only function expressions
+    pub columns: Vec<SelectItem>,
+    pub functions: Vec<SelectItem>,
     pub joins: Vec<TableWithJoins>,
     pub where_clause: Option<Expr>,
 }
@@ -47,65 +50,324 @@ impl SelectQuery {
         }
     }
 
-    pub fn aggragate(&self, data_cells: &mut Vec<DataCell>) {
-        // Only aggregate if there are function expressions
+    pub fn aggragate(&self, data_cells: &mut Vec<DataCell>) -> Result<()> {
         if self.functions.is_empty() {
-            return;
+            return Ok(());
         }
 
-        let mut new_cells: Vec<DataCell> = Vec::new();
+        let mut output_body: Vec<(DataType, Box<dyn Any>)> = Vec::new();
+        let mut output_cols: HashMap<String, usize> = HashMap::new();
 
-        for func_item in &self.functions {
-            if let SelectItem::UnnamedExpr(Expr::Function(func)) = func_item {
-                if func.name.to_string().to_lowercase() == "count" {
-                    let count = data_cells.len() as u64;
+        let first_row = data_cells.get(0);
 
-                    let mut cols = HashMap::new();
-                    cols.insert("count".to_string(), 0);
-                    let mut body = Vec::new();
-                    body.push((
-                        DataType::Integer(None),
-                        Box::new(count) as Box<dyn std::any::Any>,
-                    ));
-                    let cell = DataCell {
-                        row_id: 0,
-                        record_size: 0,
-                        record_header_size: 0,
-                        cols,
-                        body,
-                    };
-                    new_cells.push(cell);
+        fn extract_func_arg_name(func: &Function) -> Option<String> {
+            match &func.args {
+                FunctionArguments::List(args) => Some(args.args[0].to_string()),
+                FunctionArguments::None => None,
+                FunctionArguments::Subquery(_) => None,
+            }
+        }
+
+        // Helper to check if a column exists in the data_cells
+        fn column_exists(data_cells: &Vec<DataCell>, col_name: &str) -> bool {
+            data_cells
+                .iter()
+                .any(|cell| cell.cols.contains_key(col_name))
+        }
+
+        // Helper to check if a column is Integer type
+        fn is_integer_column(data_cells: &Vec<DataCell>, col_name: &str) -> bool {
+            for cell in data_cells {
+                if let Some(&idx) = cell.cols.get(col_name) {
+                    if let DataType::Integer(_) = cell.body[idx].0 {
+                        return true;
+                    }
                 }
-            } else if let SelectItem::ExprWithAlias {
-                expr: Expr::Function(func),
-                alias,
-            } = func_item
-            {
-                if func.name.to_string().to_lowercase() == "count" {
-                    let count = data_cells.len() as u64;
-                    use std::collections::HashMap;
-                    let mut cols = HashMap::new();
-                    cols.insert(alias.value.clone(), 0);
-                    let mut body = Vec::new();
-                    body.push((
-                        DataType::Integer(None),
-                        Box::new(count) as Box<dyn std::any::Any>,
-                    ));
-                    let cell = DataCell {
-                        row_id: 0,
-                        record_size: 0,
-                        record_header_size: 0,
-                        cols,
-                        body,
+            }
+            false
+        }
+
+        // Compose the output row in the order of columns + functions
+        for item in self.columns.iter().chain(self.functions.iter()) {
+            match item {
+                // Non-aggregate columns: just take the value from the first row (if any)
+                SelectItem::UnnamedExpr(Expr::Identifier(ident)) => {
+                    let col_name = &ident.value;
+                    if let Some(cell) = first_row {
+                        if let Some(&idx) = cell.cols.get(col_name) {
+                            let (dtype, ref val) = &cell.body[idx];
+                            // Clone the value
+                            let value: Box<dyn Any> = match dtype {
+                                DataType::Text => {
+                                    let s: String = get_dynamic_value(val);
+                                    Box::new(s)
+                                }
+                                DataType::Integer(_) => {
+                                    let n: u64 = get_dynamic_value(val);
+                                    Box::new(n)
+                                }
+                                _ => Box::new("".to_string()),
+                            };
+                            output_cols.insert(col_name.clone(), output_body.len());
+                            output_body.push((dtype.clone(), value));
+                        } else {
+                            bail!("column '{}' not found", col_name);
+                        }
+                    } else {
+                        // No rows
+                        output_cols.insert(col_name.clone(), output_body.len());
+                        output_body.push((DataType::Text, Box::new("".to_string())));
+                    }
+                }
+                SelectItem::ExprWithAlias {
+                    expr: Expr::Identifier(ident),
+                    alias,
+                } => {
+                    let col_name = &ident.value;
+                    let alias_name = &alias.value;
+                    if let Some(cell) = first_row {
+                        if let Some(&idx) = cell.cols.get(col_name) {
+                            let (dtype, ref val) = &cell.body[idx];
+                            let value: Box<dyn Any> = match dtype {
+                                DataType::Text => {
+                                    let s: String = get_dynamic_value(val);
+                                    Box::new(s)
+                                }
+                                DataType::Integer(_) => {
+                                    let n: u64 = get_dynamic_value(val);
+                                    Box::new(n)
+                                }
+                                _ => Box::new("".to_string()),
+                            };
+                            output_cols.insert(alias_name.clone(), output_body.len());
+                            output_body.push((dtype.clone(), value));
+                        } else {
+                            bail!("column '{}' not found", col_name)
+                        }
+                    } else {
+                        output_cols.insert(alias_name.clone(), output_body.len());
+                        output_body.push((DataType::Text, Box::new("".to_string())));
+                    }
+                }
+                // Aggregate functions
+                SelectItem::UnnamedExpr(Expr::Function(func)) => {
+                    let func_name = func.name.to_string().to_lowercase();
+                    let arg_name = extract_func_arg_name(func);
+                    let out_name = func_name.clone();
+                    let (dtype, value): (DataType, Box<dyn Any>) = match func_name.as_str() {
+                        "count" => {
+                            // COUNT(*) or COUNT(col)
+                            if let Some(arg) = &arg_name {
+                                if !column_exists(data_cells, arg) {
+                                    bail!("column '{}' not found", arg);
+                                } else {
+                                    // Count non-null values in the column
+                                    let mut count = 0u64;
+                                    for cell in data_cells.iter() {
+                                        if let Some(&idx) = cell.cols.get(arg) {
+                                            let (dtype, ref val) = &cell.body[idx];
+                                            match dtype {
+                                                DataType::Text => {
+                                                    let s: String = get_dynamic_value(val);
+                                                    if !s.is_empty() {
+                                                        count += 1;
+                                                    }
+                                                }
+                                                DataType::Integer(_) => {
+                                                    // For Integer, always count (SQLite counts all, even 0)
+                                                    count += 1;
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                    (DataType::Integer(None), Box::new(count))
+                                }
+                            } else {
+                                // COUNT(*) - count all rows
+                                (DataType::Integer(None), Box::new(data_cells.len() as u64))
+                            }
+                        }
+                        "sum" => {
+                            if let Some(arg) = &arg_name {
+                                if !column_exists(data_cells, arg) {
+                                    bail!("column '{}' not found", arg);
+                                } else if !is_integer_column(data_cells, arg) {
+                                    eprintln!("Error: SUM only supported for Integer columns");
+                                    (DataType::Text, Box::new("invalid type".to_string()))
+                                } else {
+                                    let mut sum = 0u64;
+                                    for cell in data_cells.iter() {
+                                        if let Some(&idx) = cell.cols.get(arg) {
+                                            let (dtype, ref val) = &cell.body[idx];
+                                            if let DataType::Integer(_) = dtype {
+                                                let n: u64 = get_dynamic_value(val);
+                                                sum += n;
+                                            }
+                                        }
+                                    }
+                                    (DataType::Integer(None), Box::new(sum))
+                                }
+                            } else {
+                                eprintln!("Error: SUM requires a column argument");
+                                (DataType::Text, Box::new("missing argument".to_string()))
+                            }
+                        }
+                        "avg" => {
+                            if let Some(arg) = &arg_name {
+                                if !column_exists(data_cells, arg) {
+                                    bail!("column '{}' not found", arg);
+                                } else if !is_integer_column(data_cells, arg) {
+                                    eprintln!("Error: AVG only supported for Integer columns");
+                                    (DataType::Text, Box::new("invalid type".to_string()))
+                                } else {
+                                    let mut sum = 0u64;
+                                    let mut count = 0u64;
+                                    for cell in data_cells.iter() {
+                                        if let Some(&idx) = cell.cols.get(arg) {
+                                            let (dtype, ref val) = &cell.body[idx];
+                                            if let DataType::Integer(_) = dtype {
+                                                let n: u64 = get_dynamic_value(val);
+                                                sum += n;
+                                                count += 1;
+                                            }
+                                        }
+                                    }
+                                    let avg = if count > 0 { sum / count } else { 0 };
+                                    (DataType::Integer(None), Box::new(avg))
+                                }
+                            } else {
+                                eprintln!("Error: AVG requires a column argument");
+                                (DataType::Text, Box::new("missing argument".to_string()))
+                            }
+                        }
+                        _ => {
+                            eprintln!("Error: Unsupported aggregate function '{}'", func_name);
+                            (DataType::Text, Box::new("unsupported function".to_string()))
+                        }
                     };
-                    new_cells.push(cell);
+                    output_cols.insert(out_name, output_body.len());
+                    output_body.push((dtype, value));
+                }
+                SelectItem::ExprWithAlias {
+                    expr: Expr::Function(func),
+                    alias,
+                } => {
+                    let func_name = func.name.to_string().to_lowercase();
+                    let arg_name = extract_func_arg_name(func);
+                    let out_name = alias.value.clone();
+                    let (dtype, value): (DataType, Box<dyn Any>) = match func_name.as_str() {
+                        "count" => {
+                            if let Some(arg) = &arg_name {
+                                if !column_exists(data_cells, arg) {
+                                    bail!("column '{}' not found", arg);
+                                } else {
+                                    let mut count = 0u64;
+                                    for cell in data_cells.iter() {
+                                        if let Some(&idx) = cell.cols.get(arg) {
+                                            let (dtype, ref val) = &cell.body[idx];
+                                            match dtype {
+                                                DataType::Text => {
+                                                    let s: String = get_dynamic_value(val);
+                                                    if !s.is_empty() {
+                                                        count += 1;
+                                                    }
+                                                }
+                                                DataType::Integer(_) => {
+                                                    count += 1;
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                    (DataType::Integer(None), Box::new(count))
+                                }
+                            } else {
+                                (DataType::Integer(None), Box::new(data_cells.len() as u64))
+                            }
+                        }
+                        "sum" => {
+                            if let Some(arg) = &arg_name {
+                                if !column_exists(data_cells, arg) {
+                                    bail!("column '{}' not found", arg);
+                                } else if !is_integer_column(data_cells, arg) {
+                                    eprintln!("Error: SUM only supported for Integer columns");
+                                    (DataType::Text, Box::new("invalid type".to_string()))
+                                } else {
+                                    let mut sum = 0u64;
+                                    for cell in data_cells.iter() {
+                                        if let Some(&idx) = cell.cols.get(arg) {
+                                            let (dtype, ref val) = &cell.body[idx];
+                                            if let DataType::Integer(_) = dtype {
+                                                let n: u64 = get_dynamic_value(val);
+                                                sum += n;
+                                            }
+                                        }
+                                    }
+                                    (DataType::Integer(None), Box::new(sum))
+                                }
+                            } else {
+                                eprintln!("Error: SUM requires a column argument");
+                                (DataType::Text, Box::new("missing argument".to_string()))
+                            }
+                        }
+                        "avg" => {
+                            if let Some(arg) = &arg_name {
+                                if !column_exists(data_cells, arg) {
+                                    bail!("column '{}' not found", arg);
+                                } else if !is_integer_column(data_cells, arg) {
+                                    eprintln!("Error: AVG only supported for Integer columns");
+                                    (DataType::Text, Box::new("invalid type".to_string()))
+                                } else {
+                                    let mut sum = 0u64;
+                                    let mut count = 0u64;
+                                    for cell in data_cells.iter() {
+                                        if let Some(&idx) = cell.cols.get(arg) {
+                                            let (dtype, ref val) = &cell.body[idx];
+                                            if let DataType::Integer(_) = dtype {
+                                                let n: u64 = get_dynamic_value(val);
+                                                sum += n;
+                                                count += 1;
+                                            }
+                                        }
+                                    }
+                                    let avg = if count > 0 { sum / count } else { 0 };
+                                    (DataType::Integer(None), Box::new(avg))
+                                }
+                            } else {
+                                eprintln!("Error: AVG requires a column argument");
+                                (DataType::Text, Box::new("missing argument".to_string()))
+                            }
+                        }
+                        _ => {
+                            eprintln!("Error: Unsupported aggregate function '{}'", func_name);
+                            (DataType::Text, Box::new("unsupported function".to_string()))
+                        }
+                    };
+                    output_cols.insert(out_name, output_body.len());
+                    output_body.push((dtype, value));
+                }
+                SelectItem::Wildcard(_) => {
+                    // Not supported for aggregate queries
+                    eprintln!("Error: Wildcard not supported in aggregate queries");
+                }
+                _ => {
+                    // Other select items
+                    eprintln!("Error: Unsupported select item in aggregate query");
                 }
             }
         }
 
-        if !new_cells.is_empty() {
-            *data_cells = new_cells;
-        }
+        // Replace data_cells with a single row containing the aggregate result
+        let cell = DataCell {
+            row_id: 0,
+            record_size: 0,
+            record_header_size: 0,
+            cols: output_cols,
+            body: output_body,
+        };
+        *data_cells = vec![cell];
+        Ok(())
     }
 
     pub fn print(&self, data_cells: &mut Vec<DataCell>) {
