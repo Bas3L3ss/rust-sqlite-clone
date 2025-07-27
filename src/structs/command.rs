@@ -87,32 +87,32 @@ impl Command {
 
         let table = Table::from_bytes(&page1);
 
-        let mut sql_schema_cells: Vec<DataCell> = vec![];
-        for ptr in &table.cell_pointers {
-            let start = ptr.saturating_sub(100) as usize;
-            let cell_data = &page1[start..];
-            let cell = DataCell::from_bytes(
-                cell_data,
-                &vec![
-                    ("type".to_string(), DataType::Text),
-                    ("name".to_string(), DataType::Text),
-                    ("tbl_name".to_string(), DataType::Text),
-                    ("rootpage".to_string(), DataType::Integer(None)),
-                    ("sql".to_string(), DataType::Text),
-                ],
-                None,
-            )?
-            .ok_or_else(|| anyhow::anyhow!("Failed to parse sql_schema"))?;
-
-            sql_schema_cells.push(cell);
-        }
-
         let dialect = SQLiteDialect {};
         let statements = Parser::parse_sql(&dialect, query)
             .map_err(|e| anyhow::anyhow!("Failed to parse sql: {}", e))?;
 
         for stmt in statements {
             if let Statement::Query(query_ast) = stmt {
+                let mut sql_schema_cells: Vec<DataCell> = vec![];
+                for ptr in &table.cell_pointers {
+                    let start = ptr.saturating_sub(100) as usize;
+                    let cell_data = &page1[start..];
+                    let cell = DataCell::from_bytes(
+                        cell_data,
+                        &vec![
+                            ("type".to_string(), DataType::Text),
+                            ("name".to_string(), DataType::Text),
+                            ("tbl_name".to_string(), DataType::Text),
+                            ("rootpage".to_string(), DataType::Integer(None)),
+                            ("sql".to_string(), DataType::Text),
+                        ],
+                        None,
+                    )?
+                    .ok_or_else(|| anyhow::anyhow!("Failed to parse sql_schema"))?;
+
+                    sql_schema_cells.push(cell);
+                }
+
                 let query_struct = SelectQuery::new(*query_ast);
 
                 let sql_schema_cell = sql_schema_cells
@@ -155,6 +155,7 @@ impl Command {
                 file.read_exact(&mut root_page)?;
 
                 let root_table = Table::from_bytes(&root_page);
+                println!("{root_page:#?}")
                 let mut data_cells = vec![];
                 for &ptr in &root_table.cell_pointers {
                     let start = ptr as usize;
