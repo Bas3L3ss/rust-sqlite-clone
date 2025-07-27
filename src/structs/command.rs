@@ -64,11 +64,11 @@ impl Command {
                 ],
                 None,
             )?
-            .expect("Failed to parse sql_schema");
-            let tbl_name_idx = *sql_schema_cell
-                .cols
-                .get("tbl_name")
-                .expect("Could not find 'tbl_name' column in sql_schema_cell");
+            .ok_or_else(|| anyhow::anyhow!("Failed to parse sql_schema"))?;
+
+            let tbl_name_idx = *sql_schema_cell.cols.get("tbl_name").ok_or_else(|| {
+                anyhow::anyhow!("Could not find 'tbl_name' column in sql_schema_cell")
+            })?;
 
             let tbl_name: String = get_dynamic_value(&sql_schema_cell.body[tbl_name_idx].1);
             table_names.push(tbl_name);
@@ -102,13 +102,14 @@ impl Command {
                 ],
                 None,
             )?
-            .expect("Failed to parse sql_schema");
+            .ok_or_else(|| anyhow::anyhow!("Failed to parse sql_schema"))?;
 
             sql_schema_cells.push(cell);
         }
 
         let dialect = SQLiteDialect {};
-        let statements = Parser::parse_sql(&dialect, query).expect("Failed to parse sql");
+        let statements = Parser::parse_sql(&dialect, query)
+            .map_err(|e| anyhow::anyhow!("Failed to parse sql: {}", e))?;
 
         for stmt in statements {
             if let Statement::Query(query_ast) = stmt {
@@ -126,24 +127,24 @@ impl Command {
                             }
                         })
                     })
-                    .expect("Cell not found");
+                    .ok_or_else(|| anyhow::anyhow!("Cell not found"))?;
 
                 let tbl_sql: String = {
                     let idx = *sql_schema_cell
                         .cols
                         .get("sql")
-                        .expect("Missing 'sql' column");
+                        .ok_or_else(|| anyhow::anyhow!("Missing 'sql' column"))?;
                     get_dynamic_value(&sql_schema_cell.body[idx].1)
                 };
 
                 let mut cols = Vec::new();
-                parse_create_sql_to_columns(&mut cols, tbl_sql);
+                parse_create_sql_to_columns(&mut cols, tbl_sql)?;
 
                 let rootpage_ptr: u64 = {
                     let idx = *sql_schema_cell
                         .cols
                         .get("rootpage")
-                        .expect("Missing 'rootpage' column");
+                        .ok_or_else(|| anyhow::anyhow!("Missing 'rootpage' column"))?;
                     get_dynamic_value(&sql_schema_cell.body[idx].1)
                 };
 

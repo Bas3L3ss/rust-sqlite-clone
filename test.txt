@@ -1,2 +1,1 @@
-cargo run sample.db "SELECT id,name
-FROM oranges WHERE name = 'mandarin'"
+superheroes.db "SELECT id, name FROM superheroes WHERE eye_color = 'Pink Eyes'"

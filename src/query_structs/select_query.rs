@@ -17,6 +17,7 @@ pub struct SelectQuery {
 impl SelectQuery {
     pub fn new(query: Query) -> Self {
         let select_body = query.body.as_select().expect("Expected SELECT");
+
         let tbl_name = select_body.from[0].relation.to_string();
 
         let columns = select_body.projection.clone();

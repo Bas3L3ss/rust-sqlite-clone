@@ -25,9 +25,9 @@ impl DataCell {
     ) -> Result<Option<Self>> {
         let mut cursor = OffsetCursor::new(cell_data);
 
-        let (record_size, _) = cursor.decode_varint();
-        let (row_id, _) = cursor.decode_varint();
-        let (record_header_size, _) = cursor.decode_varint();
+        let (record_size, _) = cursor.decode_varint()?;
+        let (row_id, _) = cursor.decode_varint()?;
+        let (record_header_size, _) = cursor.decode_varint()?;
 
         let cols_size = Self::get_column_sizes(&mut cursor, columns)?;
 
@@ -55,7 +55,7 @@ impl DataCell {
                     cols.insert(col_name.clone(), ptr);
                     ptr += 1;
                 }
-                body_cursor.advance(*size);
+                body_cursor.advance(*size)?;
             }
 
             if (has_wildcard || wants_rowid) && !cols.contains_key("rowid") {
@@ -81,7 +81,7 @@ impl DataCell {
                 let col_type = &columns[i].1;
                 let value = Self::get_data(col_type, &body_cursor, *size)?;
                 body.push((col_type.clone(), value));
-                body_cursor.advance(*size);
+                body_cursor.advance(*size)?;
                 cols.insert(columns[i].0.clone(), i);
             }
 
@@ -101,7 +101,7 @@ impl DataCell {
     ) -> Result<Vec<usize>> {
         let mut sizes = Vec::with_capacity(columns.len());
         for _ in 0..columns.len() {
-            let (col, _) = cursor.decode_varint();
+            let (col, _) = cursor.decode_varint()?;
             sizes.push(get_column_size(col)?);
         }
         Ok(sizes)
@@ -114,12 +114,12 @@ impl DataCell {
     ) -> Result<Box<dyn Any>> {
         match col_type {
             DataType::Text => {
-                let s = String::from_utf8_lossy(body_cursor.slice(size)).to_string();
+                let s = String::from_utf8_lossy(body_cursor.slice(size)?).to_string();
                 Ok(Box::new(s))
             }
             DataType::Integer(_) => {
                 let int_val = body_cursor
-                    .slice(size)
+                    .slice(size)?
                     .iter()
                     .fold(0u64, |acc, &b| (acc << 8) | b as u64);
                 Ok(Box::new(int_val))

@@ -1,13 +1,17 @@
+use anyhow::{Ok, Result};
 use sqlparser::{
     ast::{DataType, Statement},
     dialect::SQLiteDialect,
     parser::Parser,
 };
 
-pub fn parse_create_sql_to_columns(cols: &mut Vec<(String, DataType)>, input: String) {
+pub fn parse_create_sql_to_columns(
+    cols: &mut Vec<(String, DataType)>,
+    input: String,
+) -> Result<()> {
     let dialect = SQLiteDialect {};
     let statements = Parser::parse_sql(&dialect, &input)
-        .expect(format!("Failed to parse sql: {input}").as_str());
+        .map_err(|e| anyhow::anyhow!("Failed to parse sql: {}", e))?;
 
     for stmt in statements {
         if let Statement::CreateTable(create_sql) = stmt {
@@ -17,4 +21,5 @@ pub fn parse_create_sql_to_columns(cols: &mut Vec<(String, DataType)>, input: St
             }
         }
     }
+    Ok(())
 }
