@@ -4,6 +4,7 @@ use crate::structs::database_header::DatabaseHeader;
 use crate::structs::table::Table;
 use crate::utils::get_dynamic_value::get_dynamic_value;
 use crate::utils::parse_create_sql_to_columns::parse_create_sql_to_columns;
+use anyhow::bail;
 use sqlparser::ast::{DataType, Statement};
 use sqlparser::dialect::SQLiteDialect;
 use sqlparser::parser::Parser;
@@ -163,9 +164,9 @@ impl Command {
 
                 query_struct.populate(&mut data_cells)?;
                 query_struct.aggragate(&mut data_cells)?;
-                query_struct.print(&mut data_cells);
+                query_struct.print(&mut data_cells)?;
             } else {
-                println!("Not a covered query.");
+                bail!("Not a covered query.");
             }
         }
         Ok(())

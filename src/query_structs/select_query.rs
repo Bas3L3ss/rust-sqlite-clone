@@ -24,6 +24,8 @@ impl SelectQuery {
         let joins = select_body.from.clone();
         let where_clause = select_body.selection.clone();
 
+        println!("{where_clause:#?}");
+
         SelectQuery {
             tbl_name,
             columns,
@@ -104,7 +106,6 @@ impl SelectQuery {
             return Ok(());
         }
 
-        // If there is no function in the select list, skip aggregation
         let has_function = self
             .columns
             .iter()
@@ -138,7 +139,6 @@ impl SelectQuery {
                     };
                     let col_name = args[0].to_string();
                     if col_name == "*" {
-                        // COUNT(*)
                         if func_name == "count" {
                             let count = data_cells.len() as u64;
                             aggr_body.push((DataType::Integer(None), Box::new(count)));
@@ -233,7 +233,7 @@ impl SelectQuery {
         Ok(())
     }
 
-    pub fn print(&self, data_cells: &mut Vec<DataCell>) {
+    pub fn print(&self, data_cells: &mut Vec<DataCell>) -> Result<()> {
         for cell in data_cells {
             let mut row_values = Vec::new();
             for data in &cell.body {
@@ -246,14 +246,19 @@ impl SelectQuery {
                         let value: u64 = get_dynamic_value(&data.1);
                         row_values.push(value.to_string());
                     }
+                    DataType::Float(_) => {
+                        let value: f64 = get_dynamic_value(&data.1);
+                        row_values.push(value.to_string());
+                    }
                     other => {
-                        row_values.push(format!("Unsupported({:?})", other));
+                        bail!("Unsupported type: {other}");
                     }
                 }
             }
             if cell.body.len() > 0 {
                 println!("{}", row_values.join("|"));
-            }
+            };
         }
+        Ok(())
     }
 }

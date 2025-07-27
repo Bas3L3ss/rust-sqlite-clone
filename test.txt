@@ -1,1 +1,5 @@
-cargo run sample.db "SELECT COUNT(*) FROM apples"
+cargo run sample.db "SELECT id,name
+FROM oranges
+WHERE name = 'Valencia'
+  AND description LIKE '%sweet%'
+  AND name != 'Blood Orange'"
