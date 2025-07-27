@@ -2,8 +2,8 @@ use anyhow::{bail, Ok, Result};
 use sqlparser::ast::{DataType, Expr, FunctionArguments, Query, SelectItem, TableWithJoins};
 
 use crate::{
-    structs::data_cell::DataCell, traits::any::clone_box_any,
-    utils::get_dynamic_value::get_dynamic_value,
+    structs::data_cell::DataCell,
+    utils::{clone_box_any::clone_box_any, get_dynamic_value::get_dynamic_value},
 };
 
 #[derive(Debug, Clone)]
@@ -23,8 +23,6 @@ impl SelectQuery {
 
         let joins = select_body.from.clone();
         let where_clause = select_body.selection.clone();
-
-        println!("{where_clause:#?}");
 
         SelectQuery {
             tbl_name,

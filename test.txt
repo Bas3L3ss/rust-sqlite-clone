@@ -1,5 +1,2 @@
 cargo run sample.db "SELECT id,name
-FROM oranges
-WHERE name = 'Valencia'
-  AND description LIKE '%sweet%'
-  AND name != 'Blood Orange'"
+FROM oranges WHERE name = 'mandarin'"

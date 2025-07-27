@@ -63,7 +63,8 @@ impl Command {
                     ("sql".to_string(), DataType::Text),
                 ],
                 None,
-            )?;
+            )?
+            .expect("Failed to parse sql_schema");
             let tbl_name_idx = *sql_schema_cell
                 .cols
                 .get("tbl_name")
@@ -100,7 +101,9 @@ impl Command {
                     ("sql".to_string(), DataType::Text),
                 ],
                 None,
-            )?;
+            )?
+            .expect("Failed to parse sql_schema");
+
             sql_schema_cells.push(cell);
         }
 
@@ -159,7 +162,9 @@ impl Command {
                         &cols,
                         Some(query_struct.clone()),
                     )?;
-                    data_cells.push(cell);
+                    if let Some(cell) = cell {
+                        data_cells.push(cell);
+                    }
                 }
 
                 query_struct.populate(&mut data_cells)?;
