@@ -2,14 +2,14 @@ use crate::{
     helper_structs::select_column_helper::SelectColumnHelper,
     query_structs::select_query::SelectQuery,
     structs::{offset_cursor::OffsetCursor, where_evaluator::WhereEvaluator},
-    utils::get_column_size::get_column_size,
+    utils::{get_column_size::get_column_size, parse_create_sql_to_columns::ColumnDefs},
 };
 use anyhow::{bail, Ok, Result};
-use sqlparser::ast::DataType;
+use sqlparser::ast::{ColumnOption, DataType};
 use std::{any::Any, collections::HashMap};
 
 #[derive(Debug)]
-pub struct DataCell {
+pub struct LeafNodeCell {
     pub row_id: u64,
     pub record_size: u64,
     pub record_header_size: u64,
@@ -17,10 +17,10 @@ pub struct DataCell {
     pub body: Vec<(DataType, Box<dyn Any>)>,
 }
 
-impl DataCell {
+impl LeafNodeCell {
     pub fn from_bytes(
         cell_data: &[u8],
-        columns: &[(String, DataType)],
+        columns: &ColumnDefs,
         query_struct: Option<SelectQuery>,
     ) -> Result<Option<Self>> {
         let mut cursor = OffsetCursor::new(cell_data);
@@ -34,13 +34,12 @@ impl DataCell {
         let mut cols = HashMap::with_capacity(columns.len() + 1);
         let mut body = Vec::with_capacity(columns.len() + 1);
         let mut body_cursor = OffsetCursor::new(&cell_data[cursor.pos..]);
-
         if let Some(query) = &query_struct {
             let (has_wildcard, selected_col_names, wants_rowid) =
                 SelectColumnHelper::extract_select_columns(query)?;
 
             for name in &selected_col_names {
-                if name != "*" && !columns.iter().any(|(col, _)| col == name) {
+                if name != "*" && !columns.iter().any(|(col, _, _)| col == name) {
                     bail!("Column '{}' not found in table columns", name);
                 }
             }
@@ -49,16 +48,36 @@ impl DataCell {
             for (i, size) in cols_size.iter().enumerate() {
                 let col_name = &columns[i].0;
                 let col_type = &columns[i].1;
+                let col_def_options = &columns[i].2;
+
                 if has_wildcard || selected_col_names.contains(col_name) {
-                    let value = Self::get_data(col_type, &body_cursor, *size)?;
-                    body.push((col_type.clone(), value));
-                    cols.insert(col_name.clone(), ptr);
+                    let is_primary_key = col_def_options.iter().any(|opt| {
+                        matches!(
+                            &opt.option,
+                            ColumnOption::Unique {
+                                is_primary: true,
+                                ..
+                            }
+                        )
+                    });
+
+                    let use_rowid = is_primary_key
+                        && matches!(col_type, DataType::Int(_) | DataType::Integer(_));
+
+                    if use_rowid {
+                        body.push((col_type.clone(), Box::new(row_id) as Box<dyn Any>));
+                        cols.insert(col_name.clone(), ptr);
+                    } else {
+                        let value = Self::get_data(col_type, &body_cursor, *size)?;
+                        body.push((col_type.clone(), value));
+                        cols.insert(col_name.clone(), ptr);
+                    }
                     ptr += 1;
                 }
                 body_cursor.advance(*size)?;
             }
 
-            if (has_wildcard || wants_rowid) && !cols.contains_key("rowid") {
+            if wants_rowid && !cols.contains_key("rowid") {
                 body.push((DataType::Integer(None), Box::new(row_id)));
                 cols.insert("rowid".to_string(), ptr);
             }
@@ -69,7 +88,7 @@ impl DataCell {
                 }
             }
 
-            Ok(Some(DataCell {
+            Ok(Some(LeafNodeCell {
                 row_id,
                 record_size,
                 record_header_size,
@@ -85,7 +104,7 @@ impl DataCell {
                 cols.insert(columns[i].0.clone(), i);
             }
 
-            Ok(Some(DataCell {
+            Ok(Some(LeafNodeCell {
                 cols,
                 record_header_size,
                 record_size,
@@ -95,10 +114,7 @@ impl DataCell {
         }
     }
 
-    fn get_column_sizes(
-        cursor: &mut OffsetCursor,
-        columns: &[(String, DataType)],
-    ) -> Result<Vec<usize>> {
+    fn get_column_sizes(cursor: &mut OffsetCursor, columns: &ColumnDefs) -> Result<Vec<usize>> {
         let mut sizes = Vec::with_capacity(columns.len());
         for _ in 0..columns.len() {
             let (col, _) = cursor.decode_varint()?;
@@ -125,7 +141,7 @@ impl DataCell {
                 Ok(Box::new(int_val))
             }
             _ => bail!(
-                "Unsupported data type in DataCell::from_bytes: {:?}",
+                "Unsupported data type in LeafNodeCell::from_bytes: {:?}",
                 col_type
             ),
         }

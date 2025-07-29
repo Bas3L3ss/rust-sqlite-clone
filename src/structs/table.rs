@@ -9,10 +9,11 @@ pub struct Table {
     pub num_fragmented_free_bytes: u8,
     pub right_most_pointer: Option<u32>,
     pub cell_pointers: Vec<u16>,
+    pub rootpage_ptr: u64,
 }
 
 impl Table {
-    pub fn from_bytes(data: &[u8]) -> Self {
+    pub fn from_bytes(data: &[u8], rootpage_ptr: u64) -> Self {
         let page_type = BTreePageType::from_byte(data[0]).unwrap_or(BTreePageType::LeafTable);
 
         let first_freeblock_offset = u16::from_be_bytes([data[1], data[2]]);
@@ -20,7 +21,6 @@ impl Table {
         let cell_content_area_offset = u16::from_be_bytes([data[5], data[6]]);
         let num_fragmented_free_bytes = data[7];
 
-        // Parse right-most pointer for interior pages
         let right_most_pointer = match page_type {
             BTreePageType::InteriorIndex | BTreePageType::InteriorTable => {
                 Some(u32::from_be_bytes([data[8], data[9], data[10], data[11]]))
@@ -47,6 +47,7 @@ impl Table {
             num_fragmented_free_bytes,
             right_most_pointer,
             cell_pointers,
+            rootpage_ptr,
         }
     }
 }

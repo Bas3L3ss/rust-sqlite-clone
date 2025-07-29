@@ -2,7 +2,7 @@ use anyhow::{bail, Ok, Result};
 use sqlparser::ast::{DataType, Expr, FunctionArguments, Query, SelectItem, TableWithJoins};
 
 use crate::{
-    structs::data_cell::DataCell,
+    cell_structs::leaf_node_cell::LeafNodeCell,
     utils::{clone_box_any::clone_box_any, get_dynamic_value::get_dynamic_value},
 };
 
@@ -33,14 +33,14 @@ impl SelectQuery {
         }
     }
 
-    pub fn populate(&self, data_cells: &mut Vec<DataCell>) -> Result<()> {
+    pub fn populate(&self, data_cells: &mut Vec<LeafNodeCell>) -> Result<()> {
         let is_wildcard =
             self.columns.len() == 1 && matches!(&self.columns[0], SelectItem::Wildcard(_));
         if is_wildcard {
             return Ok(());
         }
 
-        let mut new_cells: Vec<DataCell> = Vec::with_capacity(data_cells.len());
+        let mut new_cells: Vec<LeafNodeCell> = Vec::with_capacity(data_cells.len());
 
         for cell in data_cells.iter() {
             let mut body = Vec::with_capacity(self.columns.len());
@@ -87,7 +87,7 @@ impl SelectQuery {
                 }
             }
 
-            new_cells.push(DataCell {
+            new_cells.push(LeafNodeCell {
                 row_id: cell.row_id,
                 record_size: cell.record_size,
                 record_header_size: cell.record_header_size,
@@ -100,7 +100,7 @@ impl SelectQuery {
         Ok(())
     }
 
-    pub fn aggragate(&self, data_cells: &mut Vec<DataCell>) -> Result<()> {
+    pub fn aggragate(&self, data_cells: &mut Vec<LeafNodeCell>) -> Result<()> {
         if data_cells.is_empty() {
             return Ok(());
         }
@@ -222,7 +222,7 @@ impl SelectQuery {
             }
         }
 
-        *data_cells = vec![DataCell {
+        *data_cells = vec![LeafNodeCell {
             row_id: first.row_id,
             record_size: first.record_size,
             record_header_size: first.record_header_size,
@@ -232,7 +232,7 @@ impl SelectQuery {
         Ok(())
     }
 
-    pub fn print(&self, data_cells: &mut Vec<DataCell>) -> Result<()> {
+    pub fn print(&self, data_cells: &mut Vec<LeafNodeCell>) -> Result<()> {
         for cell in data_cells {
             let mut row_values = Vec::new();
             for data in &cell.body {
