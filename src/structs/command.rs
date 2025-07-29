@@ -7,7 +7,7 @@ use crate::structs::table::Table;
 use crate::utils::get_dynamic_value::get_dynamic_value;
 use crate::utils::parse_create_sql_to_columns::parse_create_sql_to_columns;
 use crate::utils::read_schema_cells::read_schema_cells;
-use crate::utils::tranverse_cell::tranverse_cell;
+use crate::utils::traverse_all_cells::traverse_all_cells;
 use anyhow::{bail, Ok};
 use sqlparser::ast::Statement;
 use sqlparser::dialect::SQLiteDialect;
@@ -219,13 +219,22 @@ impl Command {
                                 if start >= root_page.len() {
                                     bail!("Cell pointer {} out of bounds for interior page", ptr);
                                 }
+
                                 let cell = InteriorNodeCell::from_bytes(&root_page[start..])?;
-                                leaf_tables.push(tranverse_cell(
+
+                                leaf_tables.extend(traverse_all_cells(
                                     cell.left_child_ptr as u64,
                                     file,
                                     &header.page_size,
                                 )?);
                             }
+
+                            if let Some(ptr) = root_table.right_most_pointer {
+                                let sub_table =
+                                    traverse_all_cells(ptr as u64, file, &header.page_size)?;
+                                leaf_tables.extend(sub_table);
+                            }
+
                             for leaf_table in &leaf_tables {
                                 let offset =
                                     (leaf_table.rootpage_ptr - 1) * header.page_size as u64;
