@@ -6,7 +6,12 @@ use crate::{
 };
 use anyhow::{bail, Ok, Result};
 use sqlparser::ast::{ColumnOption, DataType};
-use std::{any::Any, collections::HashMap};
+use std::{
+    any::Any,
+    collections::HashMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+};
 
 #[derive(Debug)]
 pub struct LeafNodeCell {
@@ -18,10 +23,27 @@ pub struct LeafNodeCell {
 }
 
 impl LeafNodeCell {
+    pub fn recreate(
+        row_id: u64,
+        record_size: u64,
+        record_header_size: u64,
+        cols: HashMap<String, usize>,
+        body: Vec<(DataType, Box<dyn Any>)>,
+    ) -> Self {
+        Self {
+            row_id,
+            record_size,
+            record_header_size,
+            cols,
+            body,
+        }
+    }
+
     pub fn from_bytes(
         cell_data: &[u8],
         columns: &ColumnDefs,
         query_struct: Option<SelectQuery>,
+        file: &mut File,
     ) -> Result<Option<Self>> {
         let mut cursor = OffsetCursor::new(cell_data);
 
@@ -29,11 +51,44 @@ impl LeafNodeCell {
         let (row_id, _) = cursor.decode_varint()?;
         let (record_header_size, _) = cursor.decode_varint()?;
 
-        let cols_size = Self::get_column_sizes(&mut cursor, columns)?;
+        let mut total_body_size = 0;
+        let cols_size = Self::get_column_sizes(&mut cursor, columns, &mut total_body_size)?;
+
+        let mut body_bytes = Vec::with_capacity(record_size as usize);
+        let body_start = cursor.pos;
+        let body_end = body_start + total_body_size;
+
+        if body_end > cell_data.len() {
+            // Copy what we have
+            body_bytes.extend_from_slice(&cell_data[body_start..]);
+            // Fetch the rest from overflow pages
+            let mut bytes_needed = (record_size as usize) - body_bytes.len();
+            let mut next_overflow_ptr = Self::read_overflow_ptr(cell_data, record_header_size)?;
+            let page_size = Self::get_file_page_size(file)?;
+
+            while next_overflow_ptr != 0 && bytes_needed > 0 {
+                let (overflow_data, next_ptr) =
+                    Self::read_overflow_page(file, next_overflow_ptr, page_size)?;
+
+                let take = std::cmp::min(bytes_needed, overflow_data.len());
+
+                body_bytes.extend_from_slice(&overflow_data[..take]);
+
+                bytes_needed -= take;
+
+                next_overflow_ptr = next_ptr;
+            }
+            if bytes_needed > 0 {
+                bail!("Not enough overflow data to reconstruct cell body");
+            }
+        } else {
+            body_bytes.extend_from_slice(&cell_data[body_start..body_end]);
+        }
 
         let mut cols = HashMap::with_capacity(columns.len() + 1);
         let mut body = Vec::with_capacity(columns.len() + 1);
-        let mut body_cursor = OffsetCursor::new(&cell_data[cursor.pos..]);
+        let mut body_cursor = OffsetCursor::new(&body_bytes);
+
         if let Some(query) = &query_struct {
             let (has_wildcard, selected_col_names, wants_rowid) =
                 SelectColumnHelper::extract_select_columns(query)?;
@@ -45,11 +100,9 @@ impl LeafNodeCell {
             }
 
             let mut ptr = 0;
-            for (i, size) in cols_size.iter().enumerate() {
-                let col_name = &columns[i].0;
-                let col_type = &columns[i].1;
-                let col_def_options = &columns[i].2;
-
+            for (size, (col_name, col_type, col_def_options)) in
+                cols_size.iter().zip(columns.iter())
+            {
                 if has_wildcard || selected_col_names.contains(col_name) {
                     let is_primary_key = col_def_options.iter().any(|opt| {
                         matches!(
@@ -79,11 +132,11 @@ impl LeafNodeCell {
 
             if wants_rowid && !cols.contains_key("rowid") {
                 body.push((DataType::Integer(None), Box::new(row_id)));
-                cols.insert("rowid".to_string(), ptr);
+                cols.insert("rowid".to_string(), body.len() - 1);
             }
 
             if let Some(expr) = &query.where_clause {
-                if !WhereEvaluator::validate_where(&expr, &body, &cols)? {
+                if !WhereEvaluator::validate_where(expr, &body, &cols)? {
                     return Ok(None);
                 }
             }
@@ -96,12 +149,13 @@ impl LeafNodeCell {
                 body,
             }))
         } else {
-            for (i, size) in cols_size.iter().enumerate() {
-                let col_type = &columns[i].1;
+            let mut i = 0;
+            for (size, (col_name, col_type, _)) in cols_size.iter().zip(columns.iter()) {
                 let value = Self::get_data(col_type, &body_cursor, *size)?;
                 body.push((col_type.clone(), value));
                 body_cursor.advance(*size)?;
-                cols.insert(columns[i].0.clone(), i);
+                cols.insert(col_name.clone(), i);
+                i += 1;
             }
 
             Ok(Some(LeafNodeCell {
@@ -114,11 +168,55 @@ impl LeafNodeCell {
         }
     }
 
-    fn get_column_sizes(cursor: &mut OffsetCursor, columns: &ColumnDefs) -> Result<Vec<usize>> {
+    fn get_file_page_size(file: &mut File) -> Result<u16> {
+        let mut buf = [0u8; 2];
+        file.seek(SeekFrom::Start(16))?;
+        file.read_exact(&mut buf)?;
+        Ok(u16::from_be_bytes(buf))
+    }
+
+    fn read_overflow_ptr(cell_data: &[u8], record_header_size: u64) -> Result<u64> {
+        let in_page_payload_offset = record_header_size as usize;
+        let in_page_payload_len = cell_data.len().saturating_sub(in_page_payload_offset);
+        let overflow_ptr_offset = in_page_payload_offset + in_page_payload_len;
+        if cell_data.len() < overflow_ptr_offset + 4 {
+            bail!("Cell data too short for overflow pointer");
+        }
+        let ptr = u32::from_be_bytes([
+            cell_data[overflow_ptr_offset],
+            cell_data[overflow_ptr_offset + 1],
+            cell_data[overflow_ptr_offset + 2],
+            cell_data[overflow_ptr_offset + 3],
+        ]);
+        Ok(ptr as u64)
+    }
+
+    /// Helper to read an overflow page and return (data, next_overflow_ptr)
+    fn read_overflow_page(
+        file: &mut File,
+        page_ptr: u64,
+        page_size: u16,
+    ) -> Result<(Vec<u8>, u64)> {
+        let offset = (page_ptr - 1) * page_size as u64;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut page = vec![0u8; page_size as usize];
+        file.read_exact(&mut page)?;
+        let next_ptr = u32::from_be_bytes([page[0], page[1], page[2], page[3]]) as u64;
+        let data = page[4..].to_vec();
+        Ok((data, next_ptr))
+    }
+
+    fn get_column_sizes(
+        cursor: &mut OffsetCursor,
+        columns: &ColumnDefs,
+        total_size: &mut usize,
+    ) -> Result<Vec<usize>> {
         let mut sizes = Vec::with_capacity(columns.len());
         for _ in 0..columns.len() {
             let (col, _) = cursor.decode_varint()?;
-            sizes.push(get_column_size(col)?);
+            let sz = get_column_size(col)?;
+            *total_size += sz;
+            sizes.push(sz);
         }
         Ok(sizes)
     }

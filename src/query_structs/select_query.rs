@@ -87,13 +87,13 @@ impl SelectQuery {
                 }
             }
 
-            new_cells.push(LeafNodeCell {
-                row_id: cell.row_id,
-                record_size: cell.record_size,
-                record_header_size: cell.record_header_size,
-                cols: cell.cols.clone(),
+            new_cells.push(LeafNodeCell::recreate(
+                cell.row_id,
+                cell.record_size,
+                cell.record_header_size,
+                cell.cols.clone(),
                 body,
-            });
+            ));
         }
 
         *data_cells = new_cells;
@@ -222,13 +222,13 @@ impl SelectQuery {
             }
         }
 
-        *data_cells = vec![LeafNodeCell {
-            row_id: first.row_id,
-            record_size: first.record_size,
-            record_header_size: first.record_header_size,
-            cols: first.cols.clone(),
-            body: aggr_body,
-        }];
+        *data_cells = vec![LeafNodeCell::recreate(
+            first.row_id,
+            first.record_size,
+            first.record_header_size,
+            first.cols.clone(),
+            aggr_body,
+        )];
         Ok(())
     }
 
