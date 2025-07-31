@@ -1,13 +1,11 @@
-use crate::cell_structs::interior_node_cell::InteriorNodeCell;
-use crate::cell_structs::leaf_node_cell::LeafNodeCell;
+use crate::cell_structs::leaf_table_cell::LeafTableCell;
 use crate::query_structs::select_query::SelectQuery;
-use crate::structs::b_tree::BTreePageType;
 use crate::structs::database_header::DatabaseHeader;
 use crate::structs::table::Table;
 use crate::utils::get_dynamic_value::get_dynamic_value;
+use crate::utils::get_target_rowids::get_target_rowids;
 use crate::utils::parse_create_sql_to_columns::parse_create_sql_to_columns;
 use crate::utils::read_schema_cells::read_schema_cells;
-use crate::utils::traverse_all_cells::traverse_all_cells;
 use anyhow::{bail, Ok};
 use sqlparser::ast::Statement;
 use sqlparser::dialect::SQLiteDialect;
@@ -116,7 +114,12 @@ impl Command {
             .filter_map(|cell| {
                 let type_idx = *cell.cols.get("type")?;
                 let type_val: String = get_dynamic_value(&cell.body[type_idx].1);
+
                 if type_val != "table" {
+                    println!(
+                        "{}\n",
+                        get_dynamic_value::<String>(&cell.body[*cell.cols.get("sql")?].1)
+                    );
                     return None;
                 }
                 let tbl_name_idx = *cell.cols.get("tbl_name")?;
@@ -150,40 +153,70 @@ impl Command {
 
                     let query_struct = SelectQuery::new(*query_ast);
 
-                    let sql_schema_cell = sql_schema_cells
+                    let table_cell = sql_schema_cells
                         .iter()
-                        .find_map(|cell| {
-                            cell.cols.get("tbl_name").and_then(|&idx| {
-                                let cell_tbl_name: String = get_dynamic_value(&cell.body[idx].1);
-                                if cell_tbl_name == query_struct.tbl_name {
-                                    Some(cell)
-                                } else {
-                                    None
-                                }
-                            })
+                        .find(|cell| {
+                            let type_idx = match cell.cols.get("type") {
+                                Some(idx) => idx,
+                                None => return false,
+                            };
+                            let type_val: String = get_dynamic_value(&cell.body[*type_idx].1);
+                            if type_val != "table" {
+                                return false;
+                            }
+                            let tbl_name_idx = match cell.cols.get("tbl_name") {
+                                Some(idx) => idx,
+                                None => return false,
+                            };
+                            let cell_tbl_name: String =
+                                get_dynamic_value(&cell.body[*tbl_name_idx].1);
+                            cell_tbl_name == query_struct.tbl_name
                         })
                         .ok_or_else(|| {
                             anyhow::anyhow!("No cell found for table '{}'", query_struct.tbl_name)
                         })?;
 
+                    let index_cells: Vec<&LeafTableCell> = sql_schema_cells
+                        .iter()
+                        .filter(|cell| {
+                            let type_idx = match cell.cols.get("type") {
+                                Some(idx) => idx,
+                                None => return false,
+                            };
+                            let type_val: String = get_dynamic_value(&cell.body[*type_idx].1);
+                            type_val == "index"
+                        })
+                        .collect();
+
                     let tbl_sql: String = {
-                        let idx = *sql_schema_cell
+                        let idx = *table_cell
                             .cols
                             .get("sql")
                             .ok_or_else(|| anyhow::anyhow!("Missing 'sql' column"))?;
-                        get_dynamic_value(&sql_schema_cell.body[idx].1)
+                        get_dynamic_value(&table_cell.body[idx].1)
                     };
 
                     let mut cols = Vec::new();
                     parse_create_sql_to_columns(&mut cols, tbl_sql)?;
                     let mut data_cells = Vec::new();
 
+                    let mut target_rowids = get_target_rowids(
+                        file,
+                        index_cells,
+                        query_struct.clone(),
+                        &cols,
+                        &(header.page_size as u64),
+                    )?;
+
+                    target_rowids.sort();
+                    target_rowids.dedup();
+
                     let rootpage_ptr: u64 = {
-                        let idx = *sql_schema_cell
+                        let idx = *table_cell
                             .cols
                             .get("rootpage")
                             .ok_or_else(|| anyhow::anyhow!("Missing 'rootpage' column"))?;
-                        get_dynamic_value(&sql_schema_cell.body[idx].1)
+                        get_dynamic_value(&table_cell.body[idx].1)
                     };
 
                     file.seek(SeekFrom::Start(
@@ -194,72 +227,27 @@ impl Command {
 
                     let root_table = Table::from_bytes(&root_page, rootpage_ptr);
 
-                    match root_table.page_type {
-                        BTreePageType::LeafTable => {
-                            for &ptr in &root_table.cell_pointers {
-                                let start = ptr as usize;
-                                if start >= root_page.len() {
-                                    bail!("Cell pointer {} out of bounds for leaf page", ptr);
-                                }
-                                let cell = LeafNodeCell::from_bytes(
-                                    &root_page[start..],
-                                    &cols,
-                                    Some(query_struct.clone()),
-                                    file,
-                                )?;
-                                if let Some(cell) = cell {
-                                    data_cells.push(cell);
-                                }
-                            }
-                        }
-                        BTreePageType::InteriorTable => {
-                            let mut leaf_tables = Vec::new();
-                            for &ptr in &root_table.cell_pointers {
-                                let start = ptr as usize;
-                                if start >= root_page.len() {
-                                    bail!("Cell pointer {} out of bounds for interior page", ptr);
-                                }
-
-                                let cell = InteriorNodeCell::from_bytes(&root_page[start..])?;
-
-                                leaf_tables.extend(traverse_all_cells(
-                                    cell.left_child_ptr as u64,
-                                    file,
-                                    &header.page_size,
-                                )?);
-                            }
-
-                            if let Some(ptr) = root_table.right_most_pointer {
-                                let sub_table =
-                                    traverse_all_cells(ptr as u64, file, &header.page_size)?;
-                                leaf_tables.extend(sub_table);
-                            }
-
-                            for leaf_table in &leaf_tables {
-                                let offset =
-                                    (leaf_table.rootpage_ptr - 1) * header.page_size as u64;
-                                file.seek(SeekFrom::Start(offset))?;
-                                let mut leaf_page = vec![0u8; header.page_size as usize];
-                                file.read_exact(&mut leaf_page)?;
-                                for &ptr in &leaf_table.cell_pointers {
-                                    let start = ptr as usize;
-                                    if start >= leaf_page.len() {
-                                        bail!("Cell pointer {} out of bounds for leaf page", ptr);
-                                    }
-                                    let cell = LeafNodeCell::from_bytes(
-                                        &leaf_page[start..],
-                                        &cols,
-                                        Some(query_struct.clone()),
-                                        file,
-                                    )?;
-                                    if let Some(cell) = cell {
-                                        data_cells.push(cell);
-                                    }
-                                }
-                            }
-                        }
-                        _ => bail!("Unsupported b-table type"),
+                    if target_rowids.is_empty() {
+                        root_table.full_row_scan(
+                            file,
+                            &root_page,
+                            &cols,
+                            &mut data_cells,
+                            header.page_size.clone(),
+                            query_struct.clone(),
+                        )?;
+                    } else {
+                        root_table.index_scan(
+                            file,
+                            &root_page,
+                            &cols,
+                            &mut data_cells,
+                            header.page_size.clone(),
+                            query_struct.clone(),
+                            target_rowids,
+                        )?;
                     }
+
                     query_struct.populate(&mut data_cells)?;
                     query_struct.aggragate(&mut data_cells)?;
                     query_struct.print(&mut data_cells)?;

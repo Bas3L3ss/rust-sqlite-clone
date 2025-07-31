@@ -1,4 +1,19 @@
-use crate::structs::b_tree::BTreePageType;
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+};
+
+use anyhow::{bail, Result};
+
+use crate::{
+    cell_structs::leaf_table_cell::LeafTableCell,
+    query_structs::select_query::SelectQuery,
+    structs::b_tree::BTreePageType,
+    utils::{
+        parse_create_sql_to_columns::ColumnDefs,
+        traverse_all_tables::{traverse_all_tables, traverse_all_tables_with_index},
+    },
+};
 
 #[derive(Debug)]
 pub struct Table {
@@ -49,5 +64,135 @@ impl Table {
             cell_pointers,
             rootpage_ptr,
         }
+    }
+
+    pub fn full_row_scan(
+        &self,
+        file: &mut File,
+        page_buf: &[u8],
+        cols: &ColumnDefs,
+        data_cells: &mut Vec<LeafTableCell>,
+        page_size: u16,
+        query_struct: SelectQuery,
+    ) -> Result<()> {
+        match self.page_type {
+            BTreePageType::LeafTable => {
+                for &ptr in &self.cell_pointers {
+                    let start = ptr as usize;
+                    if start >= page_buf.len() {
+                        bail!("Cell pointer {} out of bounds for leaf page", ptr);
+                    }
+                    let cell = LeafTableCell::from_bytes(
+                        &page_buf[start..],
+                        &cols,
+                        Some(query_struct.clone()),
+                        file,
+                        &vec![],
+                    )?;
+                    if let Some(cell) = cell {
+                        data_cells.push(cell);
+                    }
+                }
+            }
+            BTreePageType::InteriorTable => {
+                let leaf_tables = traverse_all_tables(self.rootpage_ptr, file, &page_size)?;
+
+                for leaf_table in &leaf_tables {
+                    let offset = (leaf_table.rootpage_ptr - 1) * page_size as u64;
+
+                    file.seek(SeekFrom::Start(offset))?;
+                    let mut leaf_page = vec![0u8; page_size as usize];
+                    file.read_exact(&mut leaf_page)?;
+
+                    for &ptr in &leaf_table.cell_pointers {
+                        let start = ptr as usize;
+                        if start >= leaf_page.len() {
+                            bail!("Cell pointer {} out of bounds for leaf page", ptr);
+                        }
+                        let cell = LeafTableCell::from_bytes(
+                            &leaf_page[start..],
+                            &cols,
+                            Some(query_struct.clone()),
+                            file,
+                            &vec![],
+                        )?;
+                        if let Some(cell) = cell {
+                            data_cells.push(cell);
+                        }
+                    }
+                }
+            }
+            _ => bail!("Unsupported b-table type"),
+        }
+
+        Ok(())
+    }
+
+    pub fn index_scan(
+        &self,
+        file: &mut File,
+        page_buf: &[u8],
+        cols: &ColumnDefs,
+        data_cells: &mut Vec<LeafTableCell>,
+        page_size: u16,
+        query_struct: SelectQuery,
+        target_rowids: Vec<u64>,
+    ) -> Result<()> {
+        match self.page_type {
+            BTreePageType::LeafTable => {
+                for &ptr in &self.cell_pointers {
+                    let start = ptr as usize;
+                    if start >= page_buf.len() {
+                        bail!("Cell pointer {} out of bounds for leaf page", ptr);
+                    }
+                    let cell = LeafTableCell::from_bytes(
+                        &page_buf[start..],
+                        &cols,
+                        Some(query_struct.clone()),
+                        file,
+                        &target_rowids,
+                    )?;
+                    if let Some(cell) = cell {
+                        data_cells.push(cell);
+                    }
+                }
+            }
+            BTreePageType::InteriorTable => {
+                let leaf_tables = traverse_all_tables_with_index(
+                    self.rootpage_ptr,
+                    file,
+                    &page_size,
+                    &target_rowids,
+                )?;
+
+                for leaf_table in &leaf_tables {
+                    let offset = (leaf_table.rootpage_ptr - 1) * page_size as u64;
+
+                    file.seek(SeekFrom::Start(offset))?;
+                    let mut leaf_page = vec![0u8; page_size as usize];
+                    file.read_exact(&mut leaf_page)?;
+
+                    for &ptr in &leaf_table.cell_pointers {
+                        let start = ptr as usize;
+                        if start >= leaf_page.len() {
+                            bail!("Cell pointer {} out of bounds for leaf page", ptr);
+                        }
+                        let cell = LeafTableCell::from_bytes(
+                            &leaf_page[start..],
+                            &cols,
+                            Some(query_struct.clone()),
+                            file,
+                            &target_rowids,
+                        )?;
+                        if let Some(cell) = cell {
+                            data_cells.push(cell);
+                        }
+                    }
+                }
+            }
+            _ => bail!("Unsupported b-table type"),
+        }
+
+        Ok(())
     }
 }

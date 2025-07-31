@@ -14,7 +14,7 @@ use std::{
 };
 
 #[derive(Debug)]
-pub struct LeafNodeCell {
+pub struct LeafTableCell {
     pub row_id: u64,
     pub record_size: u64,
     pub record_header_size: u64,
@@ -22,33 +22,23 @@ pub struct LeafNodeCell {
     pub body: Vec<(DataType, Box<dyn Any>)>,
 }
 
-impl LeafNodeCell {
-    pub fn recreate(
-        row_id: u64,
-        record_size: u64,
-        record_header_size: u64,
-        cols: HashMap<String, usize>,
-        body: Vec<(DataType, Box<dyn Any>)>,
-    ) -> Self {
-        Self {
-            row_id,
-            record_size,
-            record_header_size,
-            cols,
-            body,
-        }
-    }
-
+impl LeafTableCell {
     pub fn from_bytes(
         cell_data: &[u8],
         columns: &ColumnDefs,
         query_struct: Option<SelectQuery>,
         file: &mut File,
+        target_rowids: &Vec<u64>,
     ) -> Result<Option<Self>> {
         let mut cursor = OffsetCursor::new(cell_data);
 
         let (record_size, _) = cursor.decode_varint()?;
         let (row_id, _) = cursor.decode_varint()?;
+
+        if !target_rowids.is_empty() && target_rowids.binary_search(&row_id).is_err() {
+            return Ok(None);
+        }
+
         let (record_header_size, _) = cursor.decode_varint()?;
 
         let mut total_body_size = 0;
@@ -141,7 +131,7 @@ impl LeafNodeCell {
                 }
             }
 
-            Ok(Some(LeafNodeCell {
+            Ok(Some(LeafTableCell {
                 row_id,
                 record_size,
                 record_header_size,
@@ -149,16 +139,16 @@ impl LeafNodeCell {
                 body,
             }))
         } else {
-            let mut i = 0;
-            for (size, (col_name, col_type, _)) in cols_size.iter().zip(columns.iter()) {
+            for (i, (size, (col_name, col_type, _))) in
+                cols_size.iter().zip(columns.iter()).enumerate()
+            {
                 let value = Self::get_data(col_type, &body_cursor, *size)?;
                 body.push((col_type.clone(), value));
                 body_cursor.advance(*size)?;
                 cols.insert(col_name.clone(), i);
-                i += 1;
             }
 
-            Ok(Some(LeafNodeCell {
+            Ok(Some(LeafTableCell {
                 cols,
                 record_header_size,
                 record_size,
@@ -191,7 +181,6 @@ impl LeafNodeCell {
         Ok(ptr as u64)
     }
 
-    /// Helper to read an overflow page and return (data, next_overflow_ptr)
     fn read_overflow_page(
         file: &mut File,
         page_ptr: u64,
@@ -239,9 +228,24 @@ impl LeafNodeCell {
                 Ok(Box::new(int_val))
             }
             _ => bail!(
-                "Unsupported data type in LeafNodeCell::from_bytes: {:?}",
+                "Unsupported data type in LeafTableCell::from_bytes: {:?}",
                 col_type
             ),
+        }
+    }
+    pub fn recreate(
+        row_id: u64,
+        record_size: u64,
+        record_header_size: u64,
+        cols: HashMap<String, usize>,
+        body: Vec<(DataType, Box<dyn Any>)>,
+    ) -> Self {
+        Self {
+            row_id,
+            record_size,
+            record_header_size,
+            cols,
+            body,
         }
     }
 }

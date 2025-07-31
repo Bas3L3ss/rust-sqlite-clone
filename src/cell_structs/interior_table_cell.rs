@@ -3,12 +3,12 @@ use anyhow::{Ok, Result};
 use crate::structs::offset_cursor::OffsetCursor;
 
 #[derive(Debug, Clone)]
-pub struct InteriorNodeCell {
+pub struct InteriorTableCell {
     pub left_child_ptr: u32,
     pub row_id: u64,
 }
 
-impl InteriorNodeCell {
+impl InteriorTableCell {
     pub fn from_bytes(cell_data: &[u8]) -> Result<Self> {
         let mut cursor = OffsetCursor::new(cell_data);
 
@@ -25,7 +25,7 @@ impl InteriorNodeCell {
 
         let (row_id, _) = cursor.decode_varint()?;
 
-        Ok(InteriorNodeCell {
+        Ok(InteriorTableCell {
             left_child_ptr,
             row_id,
         })
