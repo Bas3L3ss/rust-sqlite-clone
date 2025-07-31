@@ -243,9 +243,9 @@ impl Command {
                         )?;
                     }
 
-                    let data_cells = query_struct.populate(data_cells)?; // projection
                     let data_cells = query_struct.order_by(data_cells)?; // ordering
                     let data_cells = query_struct.group_by(data_cells)?; // grouping
+                    let data_cells = query_struct.populate(data_cells)?; // projection
                     let data_cells = query_struct.aggregate(data_cells)?; // aggregation
                     query_struct.print(data_cells)?;
                 }
