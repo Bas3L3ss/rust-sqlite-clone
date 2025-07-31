@@ -250,8 +250,6 @@ impl Command {
                     query_struct.populate(&mut data_cells)?;
                     query_struct.aggragate(&mut data_cells)?;
                     query_struct.print(&mut data_cells)?;
-
-                    println!("{}", data_cells.len());
                 }
                 _ => bail!("Not a covered query."),
             }
