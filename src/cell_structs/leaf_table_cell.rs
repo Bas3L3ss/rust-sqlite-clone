@@ -1,5 +1,4 @@
 use crate::{
-    helper_structs::select_column_helper::SelectColumnHelper,
     query_structs::select_query::SelectQuery,
     structs::{offset_cursor::OffsetCursor, where_evaluator::WhereEvaluator},
     utils::{get_column_size::get_column_size, parse_create_sql_to_columns::ColumnDefs},
@@ -80,12 +79,17 @@ impl LeafTableCell {
         let mut body_cursor = OffsetCursor::new(&body_bytes);
 
         if let Some(query) = &query_struct {
-            let (has_wildcard, selected_col_names, wants_rowid) =
-                SelectColumnHelper::extract_select_columns(query)?;
+            let has_wildcard = query.has_wildcard;
+            let mut selected_col_names = query.selected_col_names.clone();
+            selected_col_names.extend(query.where_col_names.iter().cloned());
+            selected_col_names.sort();
+            selected_col_names.dedup();
 
             for name in &selected_col_names {
                 if name != "*" && !columns.iter().any(|(col, _, _)| col == name) {
-                    bail!("Column '{}' not found in table columns", name);
+                    if name != "rowid" {
+                        bail!("Column '{}' not found in table columns", name);
+                    }
                 }
             }
 
@@ -120,14 +124,34 @@ impl LeafTableCell {
                 body_cursor.advance(*size)?;
             }
 
-            if wants_rowid && !cols.contains_key("rowid") {
+            let mut rowid_ptr: Option<usize> = None;
+            if selected_col_names.contains(&"rowid".to_string()) && !cols.contains_key("rowid") {
                 body.push((DataType::Integer(None), Box::new(row_id)));
-                cols.insert("rowid".to_string(), body.len() - 1);
+                rowid_ptr = Some(body.len() - 1);
+                cols.insert("rowid".to_string(), rowid_ptr.unwrap());
             }
-
             if let Some(expr) = &query.where_clause {
                 if !WhereEvaluator::validate_where(expr, &body, &cols)? {
                     return Ok(None);
+                }
+            }
+
+            if !query
+                .selected_col_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("rowid"))
+            {
+                if let Some(idx) = rowid_ptr {
+                    // Remove from body
+                    if idx < body.len() {
+                        body.remove(idx);
+                    }
+                    cols.remove("rowid");
+                    for v in cols.values_mut() {
+                        if *v > idx {
+                            *v -= 1;
+                        }
+                    }
                 }
             }
 

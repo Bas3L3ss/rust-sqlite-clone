@@ -3,7 +3,6 @@ use crate::{
         interior_index_cell::InteriorIndexCell, leaf_index_cell::LeafIndexCell,
         leaf_table_cell::LeafTableCell,
     },
-    helper_structs::select_column_helper::SelectColumnHelper,
     query_structs::select_query::SelectQuery,
     structs::{b_tree::BTreePageType, table::Table},
     utils::{
@@ -90,13 +89,7 @@ pub fn get_target_rowids(
     page_size: &u64,
 ) -> Result<Vec<u64>> {
     if let Some(where_clause) = &query_struct.where_clause {
-        let mut wants_rowid = false;
-        let mut queried_columns = Vec::with_capacity(columns.len() + 1);
-        SelectColumnHelper::extract_columns_from_expr(
-            where_clause,
-            &mut queried_columns,
-            &mut wants_rowid,
-        )?;
+        let queried_columns = query_struct.where_col_names.clone();
 
         let mut index_map: HashMap<String, Table> = HashMap::with_capacity(index_cells.len());
         for index_tbl_cell in index_cells {

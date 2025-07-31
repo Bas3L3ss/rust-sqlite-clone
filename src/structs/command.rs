@@ -226,7 +226,6 @@ impl Command {
                     file.read_exact(&mut root_page)?;
 
                     let root_table = Table::from_bytes(&root_page, rootpage_ptr);
-
                     if target_rowids.is_empty() {
                         root_table.full_row_scan(
                             file,
@@ -251,6 +250,8 @@ impl Command {
                     query_struct.populate(&mut data_cells)?;
                     query_struct.aggragate(&mut data_cells)?;
                     query_struct.print(&mut data_cells)?;
+
+                    println!("{}", data_cells.len());
                 }
                 _ => bail!("Not a covered query."),
             }

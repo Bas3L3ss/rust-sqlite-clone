@@ -1,17 +1,18 @@
-use anyhow::{bail, Ok, Result};
-use sqlparser::ast::{DataType, Expr, FunctionArguments, Query, SelectItem, TableWithJoins};
-
 use crate::{
     cell_structs::leaf_table_cell::LeafTableCell,
     utils::{clone_box_any::clone_box_any, get_dynamic_value::get_dynamic_value},
 };
+use anyhow::{bail, Ok, Result};
+use sqlparser::ast::{DataType, Expr, FunctionArguments, Query, SelectItem};
 
 #[derive(Debug, Clone)]
 pub struct SelectQuery {
     pub tbl_name: String,
     pub columns: Vec<SelectItem>,
-    pub joins: Vec<TableWithJoins>,
     pub where_clause: Option<Expr>,
+    pub has_wildcard: bool,
+    pub selected_col_names: Vec<String>,
+    pub where_col_names: Vec<String>,
 }
 
 impl SelectQuery {
@@ -19,17 +20,111 @@ impl SelectQuery {
         let select_body = query.body.as_select().expect("Expected SELECT");
 
         let tbl_name = select_body.from[0].relation.to_string();
-
         let columns = select_body.projection.clone();
-
-        let joins = select_body.from.clone();
         let where_clause = select_body.selection.clone();
+
+        let mut has_wildcard = false;
+        let mut selected_col_names = Vec::new();
+        let mut where_col_names = Vec::new();
+
+        for item in &columns {
+            match item {
+                SelectItem::Wildcard(_) => {
+                    has_wildcard = true;
+                    break;
+                }
+                SelectItem::UnnamedExpr(Expr::Wildcard(_)) => {
+                    has_wildcard = true;
+                    break;
+                }
+                SelectItem::UnnamedExpr(Expr::Identifier(ident)) => {
+                    selected_col_names.push(ident.value.clone());
+                }
+                SelectItem::UnnamedExpr(expr) => {
+                    if let Expr::Identifier(ident) = expr {
+                        selected_col_names.push(ident.value.clone());
+                    } else if let Expr::Function(f) = expr {
+                        if let FunctionArguments::List(args) = &f.args {
+                            for arg in &args.args {
+                                let arg_str = arg.to_string();
+                                if arg_str == "*" {
+                                    has_wildcard = true;
+                                } else {
+                                    selected_col_names.push(arg_str);
+                                }
+                            }
+                        }
+                    } else {
+                        let expr_str = expr.to_string();
+                        selected_col_names.push(expr_str);
+                    }
+                }
+                SelectItem::ExprWithAlias { expr, alias } => {
+                    if let Expr::Identifier(_ident) = expr {
+                        selected_col_names.push(alias.value.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(expr) = &where_clause {
+            fn extract_columns_from_expr(expr: &Expr, col_names: &mut Vec<String>) {
+                use sqlparser::ast::Expr::*;
+                match expr {
+                    Identifier(ident) => {
+                        if !col_names.contains(&ident.value) {
+                            col_names.push(ident.value.clone());
+                        }
+                    }
+                    CompoundIdentifier(idents) => {
+                        if let Some(last) = idents.last() {
+                            if !col_names.contains(&last.value) {
+                                col_names.push(last.value.clone());
+                            }
+                        }
+                    }
+                    BinaryOp { left, right, .. } => {
+                        extract_columns_from_expr(left, col_names);
+                        extract_columns_from_expr(right, col_names);
+                    }
+                    Like { expr, pattern, .. } => {
+                        extract_columns_from_expr(expr, col_names);
+                        extract_columns_from_expr(pattern, col_names);
+                    }
+                    IsNull(expr) | IsNotNull(expr) => {
+                        extract_columns_from_expr(expr, col_names);
+                    }
+                    Between {
+                        expr, low, high, ..
+                    } => {
+                        extract_columns_from_expr(expr, col_names);
+                        extract_columns_from_expr(low, col_names);
+                        extract_columns_from_expr(high, col_names);
+                    }
+                    InList { expr, list, .. } => {
+                        extract_columns_from_expr(expr, col_names);
+                        for item in list {
+                            extract_columns_from_expr(item, col_names);
+                        }
+                    }
+                    Nested(e) => {
+                        extract_columns_from_expr(e, col_names);
+                    }
+                    Value(_) => {}
+                    _ => {}
+                }
+            }
+            extract_columns_from_expr(expr, &mut where_col_names);
+        }
 
         SelectQuery {
             tbl_name,
             columns,
-            joins,
             where_clause,
+            has_wildcard,
+            selected_col_names,
+            where_col_names,
         }
     }
 
@@ -53,7 +148,6 @@ impl SelectQuery {
                             body.push((dt.clone(), clone_box_any(val)));
                         }
                     }
-                    // Handle functions (sum, count, avg) by taking their first argument as the column
                     SelectItem::UnnamedExpr(Expr::Function(func)) => match &func.args {
                         FunctionArguments::List(args) => {
                             let col_name = args.args[0].to_string();
@@ -117,7 +211,6 @@ impl SelectQuery {
         let first = &data_cells[0];
         let mut aggr_body = Vec::new();
 
-        // For each column in the select list
         for (i, col) in self.columns.iter().enumerate() {
             match col {
                 // Non-function: just take the first value
