@@ -6,12 +6,11 @@ use crate::utils::get_dynamic_value::get_dynamic_value;
 use crate::utils::get_target_rowids::get_target_rowids;
 use crate::utils::parse_create_sql_to_columns::parse_create_sql_to_columns;
 use crate::utils::read_schema_cells::read_schema_cells;
-use anyhow::{bail, Ok};
+use anyhow::{bail, Ok, Result};
+use memmap2::Mmap;
 use sqlparser::ast::Statement;
 use sqlparser::dialect::SQLiteDialect;
 use sqlparser::parser::Parser;
-use std::fs::File;
-use std::io::{prelude::*, SeekFrom};
 
 #[derive(Debug)]
 pub enum Command {
@@ -28,11 +27,12 @@ impl Command {
             s => Some(Command::Query(s.to_string())),
         }
     }
-    pub fn handle_dbinfo(&self, file: &mut File) -> anyhow::Result<()> {
-        let header = DatabaseHeader::from_file(file)?;
-        file.seek(SeekFrom::Start(100))?;
-        let mut page1 = vec![0u8; header.page_size as usize];
-        file.read_exact(&mut page1)?;
+
+    pub fn handle_dbinfo(&self, file_map: &Mmap) -> Result<()> {
+        // Read header from the first 100 bytes
+        let header = DatabaseHeader::from_file(&mut (&file_map[..100]).as_ref())?;
+        let page_size = header.page_size as usize;
+        let page1 = &file_map[100..100 + page_size];
 
         let table = Table::from_bytes(&page1, 0);
 
@@ -57,7 +57,7 @@ impl Command {
         let mut trigger_count = 0;
         let mut view_count = 0;
 
-        let schema_cells = read_schema_cells(&page1, &table, file)?;
+        let schema_cells = read_schema_cells(&page1, &table, file_map)?;
         for cell in &schema_cells {
             let type_idx = *cell.cols.get("type").ok_or_else(|| {
                 anyhow::anyhow!("Could not find 'type' column in sql_schema_cell")
@@ -99,15 +99,15 @@ impl Command {
         Ok(())
     }
 
-    pub fn handle_tables(&self, file: &mut File) -> anyhow::Result<()> {
-        let header = DatabaseHeader::from_file(file)?;
-        file.seek(SeekFrom::Start(100))?;
-        let mut page1 = vec![0u8; header.page_size as usize];
-        file.read_exact(&mut page1)?;
+    pub fn handle_tables(&self, file_map: &Mmap) -> Result<()> {
+        // Read header from the first 100 bytes
+        let header = DatabaseHeader::from_file(&mut (&file_map[..100]).as_ref())?;
+        let page_size = header.page_size as usize;
+        let page1 = &file_map[100..100 + page_size];
 
         let table = Table::from_bytes(&page1, 0);
 
-        let schema_cells = read_schema_cells(&page1, &table, file)?;
+        let schema_cells = read_schema_cells(&page1, &table, file_map)?;
 
         let table_names: Vec<String> = schema_cells
             .iter()
@@ -134,11 +134,10 @@ impl Command {
         Ok(())
     }
 
-    pub fn handle_query(&self, file: &mut File, query: &str) -> anyhow::Result<()> {
-        let header = DatabaseHeader::from_file(file)?;
-        file.seek(SeekFrom::Start(100))?;
-        let mut page1 = vec![0u8; header.page_size as usize];
-        file.read_exact(&mut page1)?;
+    pub fn handle_query(&self, file_map: &Mmap, query: &str) -> Result<()> {
+        let header = DatabaseHeader::from_file(&mut (&file_map[..100]).as_ref())?;
+        let page_size = header.page_size as usize;
+        let page1 = &file_map[100..100 + page_size];
 
         let table = Table::from_bytes(&page1, 0);
 
@@ -149,7 +148,7 @@ impl Command {
         for stmt in statements {
             match stmt {
                 Statement::Query(query_ast) => {
-                    let sql_schema_cells = read_schema_cells(&page1, &table, file)?;
+                    let sql_schema_cells = read_schema_cells(&page1, &table, file_map)?;
 
                     let query_struct = SelectQuery::new(*query_ast);
 
@@ -201,7 +200,7 @@ impl Command {
                     let mut data_cells = Vec::new();
 
                     let mut target_rowids = get_target_rowids(
-                        file,
+                        file_map,
                         index_cells,
                         query_struct.clone(),
                         &cols,
@@ -219,16 +218,13 @@ impl Command {
                         get_dynamic_value(&table_cell.body[idx].1)
                     };
 
-                    file.seek(SeekFrom::Start(
-                        (rootpage_ptr - 1) * header.page_size as u64,
-                    ))?;
-                    let mut root_page = vec![0u8; header.page_size as usize];
-                    file.read_exact(&mut root_page)?;
+                    let page_offset = (rootpage_ptr - 1) * header.page_size as u64;
+                    let root_page = &file_map[page_offset as usize..][..header.page_size as usize];
 
                     let root_table = Table::from_bytes(&root_page, rootpage_ptr);
                     if target_rowids.is_empty() {
                         root_table.full_row_scan(
-                            file,
+                            file_map,
                             &root_page,
                             &cols,
                             &mut data_cells,
@@ -237,7 +233,7 @@ impl Command {
                         )?;
                     } else {
                         root_table.index_scan(
-                            file,
+                            file_map,
                             &root_page,
                             &cols,
                             &mut data_cells,
@@ -247,9 +243,11 @@ impl Command {
                         )?;
                     }
 
-                    query_struct.populate(&mut data_cells)?;
-                    query_struct.aggragate(&mut data_cells)?;
-                    query_struct.print(&mut data_cells)?;
+                    let data_cells = query_struct.populate(data_cells)?; // projection
+                    let data_cells = query_struct.order_by(data_cells)?; // ordering
+                    let data_cells = query_struct.group_by(data_cells)?; // grouping
+                    let data_cells = query_struct.aggregate(data_cells)?; // aggregation
+                    query_struct.print(data_cells)?;
                 }
                 _ => bail!("Not a covered query."),
             }

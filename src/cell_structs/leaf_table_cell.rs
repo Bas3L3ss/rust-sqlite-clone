@@ -4,13 +4,9 @@ use crate::{
     utils::{get_column_size::get_column_size, parse_create_sql_to_columns::ColumnDefs},
 };
 use anyhow::{bail, Ok, Result};
+use memmap2::Mmap;
 use sqlparser::ast::{ColumnOption, DataType};
-use std::{
-    any::Any,
-    collections::HashMap,
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-};
+use std::{any::Any, collections::HashMap};
 
 #[derive(Debug)]
 pub struct LeafTableCell {
@@ -26,7 +22,7 @@ impl LeafTableCell {
         cell_data: &[u8],
         columns: &ColumnDefs,
         query_struct: Option<SelectQuery>,
-        file: &mut File,
+        file_map: &Mmap,
         target_rowids: &Vec<u64>,
     ) -> Result<Option<Self>> {
         let mut cursor = OffsetCursor::new(cell_data);
@@ -53,11 +49,11 @@ impl LeafTableCell {
             // Fetch the rest from overflow pages
             let mut bytes_needed = (record_size as usize) - body_bytes.len();
             let mut next_overflow_ptr = Self::read_overflow_ptr(cell_data, record_header_size)?;
-            let page_size = Self::get_file_page_size(file)?;
+            let page_size = Self::get_file_page_size(file_map)?;
 
             while next_overflow_ptr != 0 && bytes_needed > 0 {
                 let (overflow_data, next_ptr) =
-                    Self::read_overflow_page(file, next_overflow_ptr, page_size)?;
+                    Self::read_overflow_page(file_map, next_overflow_ptr, page_size)?;
 
                 let take = std::cmp::min(bytes_needed, overflow_data.len());
 
@@ -182,11 +178,12 @@ impl LeafTableCell {
         }
     }
 
-    fn get_file_page_size(file: &mut File) -> Result<u16> {
-        let mut buf = [0u8; 2];
-        file.seek(SeekFrom::Start(16))?;
-        file.read_exact(&mut buf)?;
-        Ok(u16::from_be_bytes(buf))
+    fn get_file_page_size(file_map: &Mmap) -> Result<u16> {
+        if file_map.len() < 18 {
+            bail!("File map too small to read page size");
+        }
+        let buf = &file_map[16..18];
+        Ok(u16::from_be_bytes([buf[0], buf[1]]))
     }
 
     fn read_overflow_ptr(cell_data: &[u8], record_header_size: u64) -> Result<u64> {
@@ -206,14 +203,19 @@ impl LeafTableCell {
     }
 
     fn read_overflow_page(
-        file: &mut File,
+        file_map: &Mmap,
         page_ptr: u64,
         page_size: u16,
     ) -> Result<(Vec<u8>, u64)> {
-        let offset = (page_ptr - 1) * page_size as u64;
-        file.seek(SeekFrom::Start(offset))?;
-        let mut page = vec![0u8; page_size as usize];
-        file.read_exact(&mut page)?;
+        let offset = ((page_ptr - 1) * page_size as u64) as usize;
+        let page_end = offset + page_size as usize;
+        if file_map.len() < page_end {
+            bail!("File map too small to read overflow page");
+        }
+        let page = &file_map[offset..page_end];
+        if page.len() < 4 {
+            bail!("Overflow page too small to read next pointer");
+        }
         let next_ptr = u32::from_be_bytes([page[0], page[1], page[2], page[3]]) as u64;
         let data = page[4..].to_vec();
         Ok((data, next_ptr))

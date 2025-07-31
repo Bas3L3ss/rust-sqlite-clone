@@ -1,4 +1,4 @@
-use std::fs::File;
+use memmap2::Mmap;
 
 use anyhow::Result;
 use sqlparser::ast::DataType;
@@ -8,7 +8,7 @@ use crate::{cell_structs::leaf_table_cell::LeafTableCell, structs::table::Table}
 pub fn read_schema_cells<'a>(
     page: &'a [u8],
     table: &'a Table,
-    file: &mut File,
+    file_map: &'a Mmap,
 ) -> Result<Vec<LeafTableCell>> {
     table
         .cell_pointers
@@ -26,7 +26,7 @@ pub fn read_schema_cells<'a>(
                     ("sql".to_string(), DataType::Text, vec![]),
                 ],
                 None,
-                file,
+                file_map,
                 &vec![],
             )?
             .ok_or_else(|| anyhow::anyhow!("Failed to parse sql_schema"))

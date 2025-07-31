@@ -1,10 +1,3 @@
-use std::{
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-};
-
-use anyhow::{bail, Result};
-
 use crate::{
     cell_structs::leaf_table_cell::LeafTableCell,
     query_structs::select_query::SelectQuery,
@@ -14,6 +7,8 @@ use crate::{
         traverse_all_tables::{traverse_all_tables, traverse_all_tables_with_index},
     },
 };
+use anyhow::{bail, Result};
+use memmap2::Mmap;
 
 #[derive(Debug)]
 pub struct Table {
@@ -68,7 +63,7 @@ impl Table {
 
     pub fn full_row_scan(
         &self,
-        file: &mut File,
+        file_map: &Mmap,
         page_buf: &[u8],
         cols: &ColumnDefs,
         data_cells: &mut Vec<LeafTableCell>,
@@ -86,7 +81,7 @@ impl Table {
                         &page_buf[start..],
                         &cols,
                         Some(query_struct.clone()),
-                        file,
+                        file_map,
                         &vec![],
                     )?;
                     if let Some(cell) = cell {
@@ -95,14 +90,16 @@ impl Table {
                 }
             }
             BTreePageType::InteriorTable => {
-                let leaf_tables = traverse_all_tables(self.rootpage_ptr, file, &page_size)?;
+                let leaf_tables = traverse_all_tables(self.rootpage_ptr, file_map, &page_size)?;
 
                 for leaf_table in &leaf_tables {
                     let offset = (leaf_table.rootpage_ptr - 1) * page_size as u64;
-
-                    file.seek(SeekFrom::Start(offset))?;
-                    let mut leaf_page = vec![0u8; page_size as usize];
-                    file.read_exact(&mut leaf_page)?;
+                    let start = offset as usize;
+                    let end = start + page_size as usize;
+                    if end > file_map.len() {
+                        bail!("Leaf page offset {} out of bounds for mmap", offset);
+                    }
+                    let leaf_page = &file_map[start..end];
 
                     for &ptr in &leaf_table.cell_pointers {
                         let start = ptr as usize;
@@ -113,7 +110,7 @@ impl Table {
                             &leaf_page[start..],
                             &cols,
                             Some(query_struct.clone()),
-                            file,
+                            file_map,
                             &vec![],
                         )?;
                         if let Some(cell) = cell {
@@ -130,7 +127,7 @@ impl Table {
 
     pub fn index_scan(
         &self,
-        file: &mut File,
+        file_map: &Mmap,
         page_buf: &[u8],
         cols: &ColumnDefs,
         data_cells: &mut Vec<LeafTableCell>,
@@ -149,7 +146,7 @@ impl Table {
                         &page_buf[start..],
                         &cols,
                         Some(query_struct.clone()),
-                        file,
+                        file_map,
                         &target_rowids,
                     )?;
                     if let Some(cell) = cell {
@@ -160,17 +157,19 @@ impl Table {
             BTreePageType::InteriorTable => {
                 let leaf_tables = traverse_all_tables_with_index(
                     self.rootpage_ptr,
-                    file,
+                    file_map,
                     &page_size,
                     &target_rowids,
                 )?;
 
                 for leaf_table in &leaf_tables {
                     let offset = (leaf_table.rootpage_ptr - 1) * page_size as u64;
-
-                    file.seek(SeekFrom::Start(offset))?;
-                    let mut leaf_page = vec![0u8; page_size as usize];
-                    file.read_exact(&mut leaf_page)?;
+                    let start = offset as usize;
+                    let end = start + page_size as usize;
+                    if end > file_map.len() {
+                        bail!("Leaf page offset {} out of bounds for mmap", offset);
+                    }
+                    let leaf_page = &file_map[start..end];
 
                     for &ptr in &leaf_table.cell_pointers {
                         let start = ptr as usize;
@@ -181,7 +180,7 @@ impl Table {
                             &leaf_page[start..],
                             &cols,
                             Some(query_struct.clone()),
-                            file,
+                            file_map,
                             &target_rowids,
                         )?;
                         if let Some(cell) = cell {

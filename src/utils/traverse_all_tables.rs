@@ -3,38 +3,29 @@ use crate::{
     structs::{b_tree::BTreePageType, table::Table},
 };
 use anyhow::{bail, Result};
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-};
+use memmap2::Mmap;
 
-thread_local! {
-    static PAGE_CACHE: RefCell<HashMap<u64, Vec<u8>>> = RefCell::new(HashMap::new());
+/// Get a page buffer from the mmap, given a 1-based page number and page size.
+/// Returns a slice of the mmap corresponding to the page.
+fn get_page_buf<'a>(page_num: u64, file_map: &'a Mmap, page_size: &u16) -> Result<&'a [u8]> {
+    if page_num == 0 {
+        bail!("Invalid page number: 0");
+    }
+    let offset = (page_num - 1) * (*page_size as u64);
+    let start = offset as usize;
+    let end = start + (*page_size as usize);
+    if end > file_map.len() {
+        bail!("Page offset {} out of bounds for mmap", offset);
+    }
+    Ok(&file_map[start..end])
 }
 
-fn get_page_buf(page_num: u64, file: &mut File, page_size: &u16) -> Result<Vec<u8>> {
-    PAGE_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some(buf) = cache.get(&page_num) {
-            return Ok(buf.clone());
-        }
-        let offset = (page_num - 1) * (*page_size as u64);
-        file.seek(SeekFrom::Start(offset))?;
-        let mut page_buf = vec![0u8; *page_size as usize];
-        file.read_exact(&mut page_buf)?;
-        cache.insert(page_num, page_buf.clone());
-        Ok(page_buf)
-    })
-}
-
-pub fn traverse_all_tables(page_num: u64, file: &mut File, page_size: &u16) -> Result<Vec<Table>> {
+pub fn traverse_all_tables(page_num: u64, file_map: &Mmap, page_size: &u16) -> Result<Vec<Table>> {
     if page_num == 0 {
         bail!("Invalid page number: 0");
     }
 
-    let page_buf = get_page_buf(page_num, file, page_size)?;
+    let page_buf = get_page_buf(page_num, file_map, page_size)?;
     let table = Table::from_bytes(&page_buf, page_num);
 
     match table.page_type {
@@ -47,13 +38,13 @@ pub fn traverse_all_tables(page_num: u64, file: &mut File, page_size: &u16) -> R
                 let cell = InteriorTableCell::from_bytes(&page_buf[start..])?;
                 all_tables.extend(traverse_all_tables(
                     cell.left_child_ptr as u64,
-                    file,
+                    file_map,
                     page_size,
                 )?);
             }
 
             if let Some(right_ptr) = table.right_most_pointer {
-                all_tables.extend(traverse_all_tables(right_ptr as u64, file, page_size)?);
+                all_tables.extend(traverse_all_tables(right_ptr as u64, file_map, page_size)?);
             }
 
             Ok(all_tables)
@@ -64,7 +55,7 @@ pub fn traverse_all_tables(page_num: u64, file: &mut File, page_size: &u16) -> R
 
 pub fn traverse_all_tables_with_index(
     page_num: u64,
-    file: &mut File,
+    file_map: &Mmap,
     page_size: &u16,
     rowids: &Vec<u64>,
 ) -> Result<Vec<Table>> {
@@ -72,7 +63,7 @@ pub fn traverse_all_tables_with_index(
         bail!("Invalid page number: 0");
     }
 
-    let page_buf = get_page_buf(page_num, file, page_size)?;
+    let page_buf = get_page_buf(page_num, file_map, page_size)?;
     let table = Table::from_bytes(&page_buf, page_num);
 
     match table.page_type {
@@ -103,7 +94,7 @@ pub fn traverse_all_tables_with_index(
                     if !sub_rowids.is_empty() {
                         all_tables.extend(traverse_all_tables_with_index(
                             *child_ptr as u64,
-                            file,
+                            file_map,
                             page_size,
                             &sub_rowids.to_vec(),
                         )?);
@@ -117,7 +108,7 @@ pub fn traverse_all_tables_with_index(
                     if !sub_rowids.is_empty() {
                         all_tables.extend(traverse_all_tables_with_index(
                             right_ptr as u64,
-                            file,
+                            file_map,
                             page_size,
                             &sub_rowids.to_vec(),
                         )?);

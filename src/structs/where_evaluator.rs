@@ -64,6 +64,22 @@ impl WhereEvaluator {
                                 (l.downcast_ref::<String>(), r.downcast_ref::<String>())
                             {
                                 *l == *r
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<u64>(), r.downcast_ref::<String>())
+                            {
+                                if let Ok(r_num) = r.parse::<u64>() {
+                                    *l == r_num
+                                } else {
+                                    false
+                                }
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<String>(), r.downcast_ref::<u64>())
+                            {
+                                if let Ok(l_num) = l.parse::<u64>() {
+                                    l_num == *r
+                                } else {
+                                    false
+                                }
                             } else {
                                 false
                             }
@@ -77,6 +93,22 @@ impl WhereEvaluator {
                                 (l.downcast_ref::<String>(), r.downcast_ref::<String>())
                             {
                                 *l != *r
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<u64>(), r.downcast_ref::<String>())
+                            {
+                                if let Ok(r_num) = r.parse::<u64>() {
+                                    *l != r_num
+                                } else {
+                                    true
+                                }
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<String>(), r.downcast_ref::<u64>())
+                            {
+                                if let Ok(l_num) = l.parse::<u64>() {
+                                    l_num != *r
+                                } else {
+                                    true
+                                }
                             } else {
                                 true
                             }
@@ -90,6 +122,22 @@ impl WhereEvaluator {
                                 (l.downcast_ref::<String>(), r.downcast_ref::<String>())
                             {
                                 *l > *r
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<u64>(), r.downcast_ref::<String>())
+                            {
+                                if let Ok(r_num) = r.parse::<u64>() {
+                                    *l > r_num
+                                } else {
+                                    false
+                                }
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<String>(), r.downcast_ref::<u64>())
+                            {
+                                if let Ok(l_num) = l.parse::<u64>() {
+                                    l_num > *r
+                                } else {
+                                    false
+                                }
                             } else {
                                 false
                             }
@@ -103,6 +151,22 @@ impl WhereEvaluator {
                                 (l.downcast_ref::<String>(), r.downcast_ref::<String>())
                             {
                                 *l < *r
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<u64>(), r.downcast_ref::<String>())
+                            {
+                                if let Ok(r_num) = r.parse::<u64>() {
+                                    *l < r_num
+                                } else {
+                                    false
+                                }
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<String>(), r.downcast_ref::<u64>())
+                            {
+                                if let Ok(l_num) = l.parse::<u64>() {
+                                    l_num < *r
+                                } else {
+                                    false
+                                }
                             } else {
                                 false
                             }
@@ -116,6 +180,22 @@ impl WhereEvaluator {
                                 (l.downcast_ref::<String>(), r.downcast_ref::<String>())
                             {
                                 *l >= *r
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<u64>(), r.downcast_ref::<String>())
+                            {
+                                if let Ok(r_num) = r.parse::<u64>() {
+                                    *l >= r_num
+                                } else {
+                                    false
+                                }
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<String>(), r.downcast_ref::<u64>())
+                            {
+                                if let Ok(l_num) = l.parse::<u64>() {
+                                    l_num >= *r
+                                } else {
+                                    false
+                                }
                             } else {
                                 false
                             }
@@ -129,6 +209,22 @@ impl WhereEvaluator {
                                 (l.downcast_ref::<String>(), r.downcast_ref::<String>())
                             {
                                 *l <= *r
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<u64>(), r.downcast_ref::<String>())
+                            {
+                                if let Ok(r_num) = r.parse::<u64>() {
+                                    *l <= r_num
+                                } else {
+                                    false
+                                }
+                            } else if let (Some(l), Some(r)) =
+                                (l.downcast_ref::<String>(), r.downcast_ref::<u64>())
+                            {
+                                if let Ok(l_num) = l.parse::<u64>() {
+                                    l_num <= *r
+                                } else {
+                                    false
+                                }
                             } else {
                                 false
                             }

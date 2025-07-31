@@ -1,7 +1,7 @@
 #!/bin/bash
 
-DB_PATH="companies.db"
-QUERY="SELECT id, name FROM companies WHERE country = 'eritrea'  "
+DB_PATH="$1"
+QUERY="$2"
 RUST_BIN="./target/release/codecrafters-sqlite"
 
 echo "📦 Building Rust binary..."

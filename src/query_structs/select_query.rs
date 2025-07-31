@@ -1,3 +1,5 @@
+use std::io::{BufWriter, Write};
+
 use crate::{
     cell_structs::leaf_table_cell::LeafTableCell,
     utils::{clone_box_any::clone_box_any, get_dynamic_value::get_dynamic_value},
@@ -69,53 +71,7 @@ impl SelectQuery {
         }
 
         if let Some(expr) = &where_clause {
-            fn extract_columns_from_expr(expr: &Expr, col_names: &mut Vec<String>) {
-                use sqlparser::ast::Expr::*;
-                match expr {
-                    Identifier(ident) => {
-                        if !col_names.contains(&ident.value) {
-                            col_names.push(ident.value.clone());
-                        }
-                    }
-                    CompoundIdentifier(idents) => {
-                        if let Some(last) = idents.last() {
-                            if !col_names.contains(&last.value) {
-                                col_names.push(last.value.clone());
-                            }
-                        }
-                    }
-                    BinaryOp { left, right, .. } => {
-                        extract_columns_from_expr(left, col_names);
-                        extract_columns_from_expr(right, col_names);
-                    }
-                    Like { expr, pattern, .. } => {
-                        extract_columns_from_expr(expr, col_names);
-                        extract_columns_from_expr(pattern, col_names);
-                    }
-                    IsNull(expr) | IsNotNull(expr) => {
-                        extract_columns_from_expr(expr, col_names);
-                    }
-                    Between {
-                        expr, low, high, ..
-                    } => {
-                        extract_columns_from_expr(expr, col_names);
-                        extract_columns_from_expr(low, col_names);
-                        extract_columns_from_expr(high, col_names);
-                    }
-                    InList { expr, list, .. } => {
-                        extract_columns_from_expr(expr, col_names);
-                        for item in list {
-                            extract_columns_from_expr(item, col_names);
-                        }
-                    }
-                    Nested(e) => {
-                        extract_columns_from_expr(e, col_names);
-                    }
-                    Value(_) => {}
-                    _ => {}
-                }
-            }
-            extract_columns_from_expr(expr, &mut where_col_names);
+            Self::extract_columns_from_expr(expr, &mut where_col_names);
         }
 
         SelectQuery {
@@ -128,11 +84,11 @@ impl SelectQuery {
         }
     }
 
-    pub fn populate(&self, data_cells: &mut Vec<LeafTableCell>) -> Result<()> {
+    pub fn populate(&self, data_cells: Vec<LeafTableCell>) -> Result<Vec<LeafTableCell>> {
         let is_wildcard =
             self.columns.len() == 1 && matches!(&self.columns[0], SelectItem::Wildcard(_));
         if is_wildcard {
-            return Ok(());
+            return Ok(data_cells);
         }
 
         let mut new_cells: Vec<LeafTableCell> = Vec::with_capacity(data_cells.len());
@@ -189,14 +145,20 @@ impl SelectQuery {
                 body,
             ));
         }
-
-        *data_cells = new_cells;
-        Ok(())
+        Ok(new_cells)
     }
 
-    pub fn aggragate(&self, data_cells: &mut Vec<LeafTableCell>) -> Result<()> {
+    pub fn order_by(&self, data_cells: Vec<LeafTableCell>) -> Result<Vec<LeafTableCell>> {
+        Ok(data_cells)
+    }
+
+    pub fn group_by(&self, data_cells: Vec<LeafTableCell>) -> Result<Vec<LeafTableCell>> {
+        Ok(data_cells)
+    }
+
+    pub fn aggregate(&self, data_cells: Vec<LeafTableCell>) -> Result<Vec<LeafTableCell>> {
         if data_cells.is_empty() {
-            return Ok(());
+            return Ok(data_cells);
         }
 
         let has_function = self
@@ -205,7 +167,7 @@ impl SelectQuery {
             .any(|col| matches!(col, SelectItem::UnnamedExpr(Expr::Function(_))));
 
         if !has_function {
-            return Ok(());
+            return Ok(data_cells);
         }
 
         let first = &data_cells[0];
@@ -315,17 +277,20 @@ impl SelectQuery {
             }
         }
 
-        *data_cells = vec![LeafTableCell::recreate(
+        Ok(vec![LeafTableCell::recreate(
             first.row_id,
             first.record_size,
             first.record_header_size,
             first.cols.clone(),
             aggr_body,
-        )];
-        Ok(())
+        )])
     }
 
-    pub fn print(&self, data_cells: &mut Vec<LeafTableCell>) -> Result<()> {
+    pub fn print(&self, data_cells: Vec<LeafTableCell>) -> Result<()> {
+        let stdout = std::io::stdout();
+        let handle = stdout.lock();
+        let mut writer = BufWriter::new(handle);
+
         for cell in data_cells {
             let mut row_values = Vec::new();
             for data in &cell.body {
@@ -347,10 +312,59 @@ impl SelectQuery {
                     }
                 }
             }
-            if cell.body.len() > 0 {
-                println!("{}", row_values.join("|"));
-            };
+            if !row_values.is_empty() {
+                writeln!(writer, "{}", row_values.join("|"))?;
+            }
         }
+
+        writer.flush()?;
         Ok(())
+    }
+
+    fn extract_columns_from_expr(expr: &Expr, col_names: &mut Vec<String>) {
+        use sqlparser::ast::Expr::*;
+        match expr {
+            Identifier(ident) => {
+                if !col_names.contains(&ident.value) {
+                    col_names.push(ident.value.clone());
+                }
+            }
+            CompoundIdentifier(idents) => {
+                if let Some(last) = idents.last() {
+                    if !col_names.contains(&last.value) {
+                        col_names.push(last.value.clone());
+                    }
+                }
+            }
+            BinaryOp { left, right, .. } => {
+                Self::extract_columns_from_expr(left, col_names);
+                Self::extract_columns_from_expr(right, col_names);
+            }
+            Like { expr, pattern, .. } => {
+                Self::extract_columns_from_expr(expr, col_names);
+                Self::extract_columns_from_expr(pattern, col_names);
+            }
+            IsNull(expr) | IsNotNull(expr) => {
+                Self::extract_columns_from_expr(expr, col_names);
+            }
+            Between {
+                expr, low, high, ..
+            } => {
+                Self::extract_columns_from_expr(expr, col_names);
+                Self::extract_columns_from_expr(low, col_names);
+                Self::extract_columns_from_expr(high, col_names);
+            }
+            InList { expr, list, .. } => {
+                Self::extract_columns_from_expr(expr, col_names);
+                for item in list {
+                    Self::extract_columns_from_expr(item, col_names);
+                }
+            }
+            Nested(e) => {
+                Self::extract_columns_from_expr(e, col_names);
+            }
+            Value(_) => {}
+            _ => {}
+        }
     }
 }

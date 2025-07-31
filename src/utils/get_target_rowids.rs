@@ -12,13 +12,9 @@ use crate::{
     },
 };
 use anyhow::{bail, Result};
+use memmap2::Mmap;
 use sqlparser::ast::{BinaryOperator, ColumnOption, DataType, Expr};
-use std::{
-    collections::HashMap,
-    fs::File,
-    io::{Read, Seek, SeekFrom},
-    vec,
-};
+use std::{collections::HashMap, vec};
 
 #[derive(Debug)]
 enum IndexOperator {
@@ -82,7 +78,7 @@ fn extract_index_operators_from_where(
 }
 
 pub fn get_target_rowids(
-    file: &mut File,
+    file_map: &Mmap,
     index_cells: Vec<&LeafTableCell>,
     query_struct: SelectQuery,
     columns: &ColumnDefs,
@@ -123,9 +119,8 @@ pub fn get_target_rowids(
                     get_dynamic_value(&index_tbl_cell.body[idx].1)
                 };
 
-                file.seek(SeekFrom::Start((rootpage_ptr - 1) * *page_size))?;
-                let mut root_page = vec![0u8; *page_size as usize];
-                file.read_exact(&mut root_page)?;
+                let page_offset = (rootpage_ptr - 1) * *page_size;
+                let root_page = &file_map[page_offset as usize..][..*page_size as usize];
 
                 let root_table = Table::from_bytes(&root_page, rootpage_ptr);
 
@@ -138,9 +133,8 @@ pub fn get_target_rowids(
             for (col, op) in index_operators {
                 if let Some(index_table) = index_map.get(&col) {
                     let rootpage_ptr = index_table.rootpage_ptr;
-                    file.seek(SeekFrom::Start((rootpage_ptr - 1) * *page_size))?;
-                    let mut root_page = vec![0u8; *page_size as usize];
-                    file.read_exact(&mut root_page)?;
+                    let page_offset = (rootpage_ptr - 1) * *page_size;
+                    let root_page = &file_map[page_offset as usize..][..*page_size as usize];
 
                     match op {
                         IndexOperator::Equal(val) => {
@@ -181,7 +175,7 @@ pub fn get_target_rowids(
 
                                         leaf_indexes.extend(traverse_all_index_leaves(
                                             cell.left_child_ptr as u64,
-                                            file,
+                                            file_map,
                                             &(*page_size as u16),
                                             &mut rowids,
                                             &val,
@@ -191,7 +185,7 @@ pub fn get_target_rowids(
                                     if let Some(right_ptr) = index_table.right_most_pointer {
                                         leaf_indexes.extend(traverse_all_index_leaves(
                                             right_ptr as u64,
-                                            file,
+                                            file_map,
                                             &(*page_size as u16),
                                             &mut rowids,
                                             &val,
@@ -201,9 +195,8 @@ pub fn get_target_rowids(
                                     for leaf_table in &leaf_indexes {
                                         let offset = (leaf_table.rootpage_ptr - 1) * *page_size;
 
-                                        file.seek(SeekFrom::Start(offset))?;
-                                        let mut leaf_page = vec![0u8; *page_size as usize];
-                                        file.read_exact(&mut leaf_page)?;
+                                        let leaf_page =
+                                            &file_map[offset as usize..][..*page_size as usize];
 
                                         for &ptr in &leaf_table.cell_pointers {
                                             let start = ptr as usize;
@@ -230,7 +223,6 @@ pub fn get_target_rowids(
                 }
             }
         }
-
         let mut primary_int_col: Option<String> = None;
         for (col_name, col_type, col_options) in columns {
             let is_primary = col_options.iter().any(|opt| {
@@ -260,6 +252,7 @@ pub fn get_target_rowids(
 
                 if is_rowid || is_primary_int {
                     let IndexOperator::Equal(val) = op;
+
                     let parsed = val.parse::<u64>().map_err(|_| {
                         anyhow::anyhow!("Failed to parse value '{}' as u64 for primary key", val)
                     })?;

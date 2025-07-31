@@ -1,5 +1,3 @@
-use std::{fs::File, io::Read};
-
 use anyhow::Result;
 
 #[derive(Debug)]
@@ -29,9 +27,11 @@ pub struct DatabaseHeader {
 }
 
 impl DatabaseHeader {
-    pub fn from_file(file: &mut File) -> Result<Self> {
-        let mut header = [0u8; 100];
-        file.read_exact(&mut header)?;
+    pub fn from_file(header_bytes: &[u8]) -> Result<Self> {
+        if header_bytes.len() < 100 {
+            anyhow::bail!("Header bytes slice must be at least 100 bytes");
+        }
+        let header = &header_bytes[..100];
 
         let magic = {
             let mut arr = [0u8; 16];
